@@ -1,1 +1,41 @@
-[]
+[
+  {
+    "name": "Prio",
+    "type": "IssueFieldSingleSelect",
+    "dataType": "SINGLE_SELECT",
+    "description": "Priorité de l'issue, héritée du parent selon la table de propagation",
+    "visibility": "ORG_ONLY",
+    "options": [
+      {
+        "name": "🔥Urgent",
+        "id": "IFSSO_kgDOBUkatg",
+        "color": "RED",
+        "description": "Situation exceptionnelle nécessitant une prise en charge immédiate"
+      },
+      {
+        "name": "⚡Important",
+        "id": "IFSSO_kgDOBUkatw",
+        "color": "YELLOW",
+        "description": "À traiter avant le reste pour garantir l’avancement global"
+      },
+      {
+        "name": "🌿 Planifié",
+        "id": "IFSSO_kgDOBUkauA",
+        "color": "GREEN",
+        "description": "Travail normal organisé et prévu dans le flux de production"
+      },
+      {
+        "name": "💧 Secondaire",
+        "id": "IFSSO_kgDOBUkauQ",
+        "color": "BLUE",
+        "description": "À traiter quand possible, lorsqu'une fenêtre se présente"
+      },
+      {
+        "name": "🪼  Optionnel",
+        "id": "IFSSO_kgDOBUkaug",
+        "color": "PURPLE",
+        "description": "Amélioration bonus, à faire à l'occasion"
+      }
+    ]
+  }
+]
