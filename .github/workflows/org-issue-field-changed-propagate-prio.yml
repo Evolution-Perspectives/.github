@@ -2,7 +2,8 @@
 name: Org / Issue field changed → propagate Prio
 
 # Event-driven only: no manual trigger and no inputs, because this file runs with the org token.
-# The event fires for every issue field of the organization; the action ignores all but Prio.
+# The event fires for every issue field of the organization; the job only runs for Prio, so the other
+# fields never reach a runner (the action also ignores them, in case the payload shape ever changes).
 on:
   issues:
     types:
@@ -18,6 +19,7 @@ concurrency:
 
 jobs:
   propagate-prio:
+    if: github.event.issue_field.name == 'Prio'
     uses: Evolution-Perspectives/.github/.github/workflows/engine-propagate-prio.yml@main
     with:
       project_id: PVT_kwDOCIcusc4BOGrD

@@ -47,7 +47,7 @@ All ten repositories now hold the three callers on their default branch and the 
 
 `org-issue-field-changed-propagate-prio.yml` reacts to `issues: field_added` and `field_removed` (organization issue fields), the only live trigger available for Prio. It was deployed with the same procedure to the ten repositories above (`corium`, created since, was left out: it has no `EP_AUTOMATION_PAT` secret), after `v1` was moved to include its engine; every sync pull request touched only that file, carried `[skip ci]` and triggered zero workflow runs.
 
-Unlike the other callers it fires on every issue field change of the organization, not on one narrow event, and the action ignores every field but `Prio`. Each Prio write made with the automation PAT retriggers it on the written issue, and those runs find nothing to change: the sweep backfill of 2026-11-30 produced 162 such runs in `hubspot-theme` alone, all green.
+Unlike the other callers its event fires on every issue field change of the organization, not on one narrow event, so the caller's job is guarded with `if: github.event.issue_field.name == 'Prio'`: the other fields never reach a runner (the action also ignores them). Each Prio write made with the automation PAT retriggers it on the written issue, and those runs find nothing to change: the sweep backfill of 2026-11-30 produced 162 such runs in `hubspot-theme` alone, all green. The guard was added the same day after seeing that volume.
 
 Two things the rollout taught:
 
