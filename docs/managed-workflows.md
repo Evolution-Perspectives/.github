@@ -1,6 +1,6 @@
 # Managed workflows
 
-The org's issue automations (add to project, close → Status, blocking cleanup) are reusable workflows in this repository, but a repository only reacts to its own issue events, and the org has no webhook or relay. So every repository gets three thin caller workflows, `org-*.yml`, kept in sync from here by one deploy job, without touching the repositories' own CI, deploy and build workflows.
+The org's issue automations (add to project, close → Status, blocking cleanup, Prio propagation) are reusable workflows in this repository, but a repository only reacts to its own issue events, and the org has no webhook or relay. So every repository gets four thin caller workflows, `org-*.yml`, kept in sync from here by one deploy job, without touching the repositories' own CI, deploy and build workflows.
 
 ## Pieces
 
@@ -42,6 +42,12 @@ Phase 1 (everything above built and proven inside this repository, with a fake o
 ## Rollout record (2026-11-05)
 
 All ten repositories now hold the three callers on their default branch and the repo secret `EP_AUTOMATION_PAT`; a full dry run reports every repository `in-sync`. Order and checks: `it-lab`, `coach-mobile-app`, `coach-app-backend`, `IT` (empty, first commit), `maquette-demo-sites-web`, `mylea`, `intercobot`, `template-formations`, `hubspot-theme`, `way2be`, one at a time. Per repository the rollout script verified that the sync pull request touches only `.github/workflows/org-*.yml`, that every commit message and the title carry `[skip ci]`, that the PR head and the merge commit triggered **zero** workflow runs and that the repository's run count did not move, then ran a disposable issue through open and close (callers ran on the self-hosted pool, Status became Done) and deleted it.
+
+## Fourth caller: Prio propagation (2026-11-30)
+
+`org-issue-field-changed-propagate-prio.yml` reacts to `issues: field_added` and `field_removed` (organization issue fields), the only live trigger available for Prio. It was deployed with the same procedure to the ten repositories above (`corium`, created since, was left out: it has no `EP_AUTOMATION_PAT` secret), after `v1` was moved to include its engine; every sync pull request touched only that file, carried `[skip ci]` and triggered zero workflow runs.
+
+Unlike the other callers it fires on every issue field change of the organization, not on one narrow event, and the action ignores every field but `Prio`. Each Prio write made with the automation PAT retriggers it on the written issue, and those runs find nothing to change: the sweep backfill of 2026-11-30 produced 162 such runs in `hubspot-theme` alone, all green.
 
 Two things the rollout taught:
 
