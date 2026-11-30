@@ -1,74 +1,5 @@
 [
   {
-    "number": 1,
-    "name": "Main Kanban",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJNtiU",
-    "layout": "BOARD_LAYOUT",
-    "filter": "no:parent-issue",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Status",
-      "Prio",
-      "Charge",
-      "Sub-issues progress",
-      "Produit",
-      "Marque",
-      "Start date",
-      "End date"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [
-      "Status"
-    ],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
-    "number": 3,
-    "name": "Priorisation",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJNtmY",
-    "layout": "TABLE_LAYOUT",
-    "filter": "no:prio no:parent-issue",
-    "visibleFields": [
-      "Title"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [
-      "Prio (ancien)"
-    ],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
-    "number": 6,
-    "name": "Nico",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJNtmk",
-    "layout": "TABLE_LAYOUT",
-    "filter": "assignee:NicolasCesariEP -is:closed status:\"💎 Ready\",\"🌱 In Progress\",\"⏳ Paused\",\"📦 Backlog\"",
-    "visibleFields": [
-      "Title",
-      "Status",
-      "Prio"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
     "number": 9,
     "name": "Raw",
     "id": "PVTV_lADOCIcusc4BOGrDzgJYhis",
@@ -106,33 +37,6 @@
     "sortBy": []
   },
   {
-    "number": 10,
-    "name": "Logan",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJYhqo",
-    "layout": "TABLE_LAYOUT",
-    "filter": "assignee:Logan-EP is:open ",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Status",
-      "Sub-issues progress",
-      "Charge",
-      "Sprint"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      },
-      {
-        "field": "Sprint",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
     "number": 12,
     "name": "Alice",
     "id": "PVTV_lADOCIcusc4BOGrDzgJYhsA",
@@ -166,56 +70,6 @@
     "groupBy": [],
     "verticalGroupBy": [],
     "sortBy": []
-  },
-  {
-    "number": 16,
-    "name": "Micro Kanban",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJnYQk",
-    "layout": "BOARD_LAYOUT",
-    "filter": "no:sub-issues-progress",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Status",
-      "Linked pull requests",
-      "Sub-issues progress",
-      "Parent issue",
-      "Start date",
-      "End date"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [
-      "Status"
-    ],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
-    "number": 18,
-    "name": "Assignation",
-    "id": "PVTV_lADOCIcusc4BOGrDzgJoNKM",
-    "layout": "TABLE_LAYOUT",
-    "filter": "no:assignee -type:Externe,Management/Direction,Produit/Métier",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Labels",
-      "Prio"
-    ],
-    "groupBy": [
-      "Assignees"
-    ],
-    "verticalGroupBy": [],
-    "sortBy": [
-      {
-        "field": "Prio (ancien)",
-        "direction": "ASC"
-      }
-    ]
   },
   {
     "number": 22,
@@ -320,6 +174,152 @@
     "sortBy": [
       {
         "field": "Sprint",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 28,
+    "name": "Logan",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCMI",
+    "layout": "TABLE_LAYOUT",
+    "filter": "assignee:Logan-EP is:open ",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Status",
+      "Charge",
+      "Sub-issues progress",
+      "Sprint"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      },
+      {
+        "field": "Sprint",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 29,
+    "name": "Main Kanban",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNA",
+    "layout": "BOARD_LAYOUT",
+    "filter": "no:parent-issue",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Status",
+      "Charge",
+      "Sub-issues progress",
+      "Produit",
+      "Marque",
+      "Start date",
+      "End date",
+      "Prio"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [
+      "Status"
+    ],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 30,
+    "name": "Nico",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNU",
+    "layout": "TABLE_LAYOUT",
+    "filter": "assignee:NicolasCesariEP -is:closed status:\"💎 Ready\",\"🌱 In Progress\",\"⏳ Paused\",\"📦 Backlog\"",
+    "visibleFields": [
+      "Title",
+      "Status",
+      "Prio"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 31,
+    "name": "Micro Kanban",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNg",
+    "layout": "BOARD_LAYOUT",
+    "filter": "no:sub-issues-progress",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Status",
+      "Linked pull requests",
+      "Parent issue",
+      "Sub-issues progress",
+      "Start date",
+      "End date"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [
+      "Status"
+    ],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 32,
+    "name": "Assignation",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNw",
+    "layout": "TABLE_LAYOUT",
+    "filter": "no:assignee -type:Externe,Management/Direction,Produit/Métier",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Labels",
+      "Prio"
+    ],
+    "groupBy": [
+      "Assignees"
+    ],
+    "verticalGroupBy": [],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 33,
+    "name": "Priorisation",
+    "id": "PVTV_lADOCIcusc4BOGrDzgMzCOU",
+    "layout": "TABLE_LAYOUT",
+    "filter": "no:prio no:parent-issue",
+    "visibleFields": [
+      "Title"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [
+      "Prio"
+    ],
+    "sortBy": [
+      {
+        "field": "Prio",
         "direction": "ASC"
       }
     ]
