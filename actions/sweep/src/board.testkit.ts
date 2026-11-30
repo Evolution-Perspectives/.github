@@ -21,6 +21,7 @@ export interface BoardItem {
   sprint?: { startDate: string; duration: number } | null
   endDate?: string | null
   startDate?: string | null // present only to prove the sweep never writes it
+  prio?: string | null // Prio issue field option name
   updatedAt?: string
 }
 
@@ -30,6 +31,7 @@ export interface BoardSpec {
   external?: { id: string; number: number; repo?: string; state: 'OPEN' | 'CLOSED' }[]
   options?: Record<string, string>
   endDateField?: { dataType: string } | null // null: the project has no End date field
+  prioField?: boolean // true: the organization has a Prio issue field (default false)
   pageSize?: number
   failOn?: (mutation: string, vars: Record<string, unknown>) => boolean
 }
@@ -44,6 +46,14 @@ export const DEFAULT_OPTIONS: Record<string, string> = {
 }
 
 const OLD = '2020-01-01T00:00:00Z'
+
+export const PRIO_OPTIONS: Record<string, string> = {
+  '🔥Urgent': 'popt-urgent',
+  '⚡Important': 'popt-important',
+  '🌿 Planifié': 'popt-planned',
+  '💧 Secondaire': 'popt-secondary',
+  '🪼  Optionnel': 'popt-optional'
+}
 
 type StoredIssue = Required<Omit<BoardIssue, 'stateReason'>> & { stateReason: string | null }
 
@@ -90,6 +100,10 @@ export function makeBoard(spec: BoardSpec): Board {
           item.status = nameById.get(String(vars.optionId)) ?? null
           board.mutations.push({ kind: 'status', vars })
         }
+      } else if (/setIssueFieldValue/.test(query)) {
+        const item = [...items.values()].find((i) => i.issue === vars.issueId)!
+        item.prio = Object.entries(PRIO_OPTIONS).find(([, id]) => id === vars.optionId)?.[0] ?? null
+        board.mutations.push({ kind: 'prio', vars })
       } else if (/removeBlockedBy/.test(query)) {
         const issue = issues.get(String(vars.issueId))!
         issue.blockedBy = issue.blockedBy.filter((b) => b !== vars.blockingIssueId)
@@ -101,6 +115,10 @@ export function makeBoard(spec: BoardSpec): Board {
     }
     if (/field\(name: "Status"\)/.test(query) && /options/.test(query)) {
       return { node: { field: { id: 'PVTSSF_status', options: Object.entries(options).map(([name, id]) => ({ id, name })) } } }
+    }
+    if (/issueFields/.test(query)) {
+      const nodes = spec.prioField ? [{ id: 'IFSS_prio', name: 'Prio', options: Object.entries(PRIO_OPTIONS).map(([name, id]) => ({ id, name })) }] : []
+      return { node: { owner: { issueFields: { nodes } } } }
     }
     if (/field\(name: "End date"\)/.test(query)) {
       const f = spec.endDateField === undefined ? { dataType: 'DATE' } : spec.endDateField
@@ -124,6 +142,7 @@ export function makeBoard(spec: BoardSpec): Board {
                 fieldValueByName: item.status ? { name: item.status } : null,
                 sprint: item.sprint ?? null,
                 endDate: item.endDate ? { date: item.endDate } : null,
+                prio: item.prio ? { issueFieldValue: { name: item.prio } } : null,
                 content: {
                   __typename: 'Issue',
                   id: issue.id,

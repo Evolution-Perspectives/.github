@@ -11,6 +11,7 @@ Adds an opened issue to the org project and, when `status_name` is given, sets t
 
 - Skips the add when the issue is already in the project (`already-present`).
 - Validates node ID shape before any API call.
+- A newly added issue with a parent that has a `Prio` (organization issue field) and no Prio of its own takes the parent's Prio (`lib/prio.ts`). The parent is often not linked yet when the issue is opened; the weekly sweep fills those later.
 
 ## Inputs
 

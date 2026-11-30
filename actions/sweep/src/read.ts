@@ -1,9 +1,16 @@
 // Reads the whole project once into a snapshot.
 import type { GraphQL } from '../../../lib/types.ts'
-import type { Issue, Item, Snapshot, SprintValue, StatusField } from './model.ts'
+import { PRIO_FIELD } from '../../../lib/prio.ts'
+import type { Issue, Item, PrioField, Snapshot, SprintValue, StatusField } from './model.ts'
 
 interface StatusFieldResult {
   node?: { field?: { id?: string; options?: { id: string; name: string }[] } | null } | null
+}
+
+interface PrioFieldResult {
+  node?: {
+    owner?: { issueFields?: { nodes?: { id?: string; name?: string; options?: { id: string; name: string }[] }[] } }
+  } | null
 }
 
 interface EndDateFieldResult {
@@ -20,6 +27,7 @@ interface ItemsResult {
         fieldValueByName?: { name?: string } | null
         sprint?: { startDate?: string; duration?: number } | null
         endDate?: { date?: string } | null
+        prio?: { issueFieldValue?: { name?: string } | null } | null
         content?: {
           __typename?: string
           id: string
@@ -67,6 +75,24 @@ const END_DATE_FIELD_QUERY = `
   }
 `
 
+const PRIO_FIELD_QUERY = `
+  query($projectId: ID!) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        owner {
+          ... on Organization {
+            issueFields(first: 50) {
+              nodes {
+                ... on IssueFieldSingleSelect { id name options { id name } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`
+
 const ITEMS_QUERY = `
   query($projectId: ID!, $after: String) {
     node(id: $projectId) {
@@ -84,6 +110,9 @@ const ITEMS_QUERY = `
             }
             endDate: fieldValueByName(name: "End date") {
               ... on ProjectV2ItemFieldDateValue { date }
+            }
+            prio: fieldValueByName(name: "Prio") {
+              ... on ProjectV2ItemIssueFieldValue { issueFieldValue { ... on IssueFieldSingleSelectValue { name } } }
             }
             content {
               __typename
@@ -135,10 +164,19 @@ export async function readEndDateField(graphql: GraphQL, projectId: string): Pro
   return { id: field.id }
 }
 
+/** The Prio issue field of the organization that owns the project, or null when it does not exist (the Prio stage is then off). */
+export async function readPrioField(graphql: GraphQL, projectId: string): Promise<PrioField | null> {
+  const res = await graphql<PrioFieldResult>(PRIO_FIELD_QUERY, { projectId })
+  const field = res?.node?.owner?.issueFields?.nodes?.find((f) => f.name === PRIO_FIELD)
+  if (!field?.id) return null
+  return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) }
+}
+
 /** Reads every issue-backed item of the project (drafts and pull requests are ignored). */
 export async function readSnapshot(graphql: GraphQL, projectId: string): Promise<Snapshot> {
   const statusField = await readStatusField(graphql, projectId)
   const endDateField = await readEndDateField(graphql, projectId)
+  const prioField = await readPrioField(graphql, projectId)
   const items: Item[] = []
   const truncated: string[] = []
   const truncatedSubIssues: string[] = []
@@ -164,10 +202,10 @@ export async function readSnapshot(graphql: GraphQL, projectId: string): Promise
       if (c.subIssues?.pageInfo?.hasNextPage) truncatedSubIssues.push(issue.ref)
       if (c.blockedBy?.pageInfo?.hasNextPage) truncated.push(issue.ref)
       const sprint: SprintValue | null = node.sprint?.startDate && node.sprint.duration ? { startDate: node.sprint.startDate, duration: node.sprint.duration } : null
-      items.push({ id: node.id, updatedAt: node.updatedAt, status: node.fieldValueByName?.name ?? null, sprint, endDate: node.endDate?.date ?? null, issue })
+      items.push({ id: node.id, updatedAt: node.updatedAt, status: node.fieldValueByName?.name ?? null, sprint, endDate: node.endDate?.date ?? null, prio: node.prio?.issueFieldValue?.name ?? null, issue })
     }
     if (!page.pageInfo?.hasNextPage) break
     after = page.pageInfo.endCursor ?? null
   }
-  return { projectId, statusField, endDateField, items, truncated, truncatedSubIssues }
+  return { projectId, statusField, prioField, endDateField, items, truncated, truncatedSubIssues }
 }

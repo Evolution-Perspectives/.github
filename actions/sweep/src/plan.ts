@@ -1,4 +1,5 @@
 // The four stages as pure planners over a snapshot, and the in-memory application of a write.
+import { reconcile } from '../../../lib/prio.ts'
 import type { Item, Plan, PlanContext, Snapshot, StagePlan, StageName, Write } from './model.ts'
 
 // Status option names. IDs are always resolved live from the project, never stored.
@@ -170,6 +171,52 @@ export function planEndDate(snapshot: Snapshot, ctx: PlanContext): Plan {
   return plan
 }
 
+/**
+ * Safety net for the event-driven Prio propagation: an open sub-issue with an empty Prio takes its
+ * parent's Prio, top-down through the subtree (this also covers an issue attached to a parent after it
+ * was created, which has no live event). Closed issues are left alone, and a closed parent gives nothing.
+ * A Prio a person set is never changed here: when it differs from what the reconciliation table would
+ * give, the sweep only reports it.
+ */
+export function planPrio(snapshot: Snapshot, ctx: PlanContext): Plan {
+  const plan = emptyPlan()
+  const field = snapshot.prioField
+  if (!field) return plan
+  const byIssue = new Map(snapshot.items.map((item) => [item.issue.id, item] as const))
+  const hasParent = new Set(snapshot.items.flatMap((item) => item.issue.subIssueIds ?? []))
+  const prio = new Map(snapshot.items.map((item) => [item.issue.id, item.prio ?? null] as const))
+  const seen = new Set<string>()
+
+  const visit = (parent: Item): void => {
+    if (seen.has(parent.issue.id)) return
+    seen.add(parent.issue.id)
+    if (parent.issue.state !== 'OPEN') return
+    const parentPrio = prio.get(parent.issue.id) ?? null
+    for (const childId of parent.issue.subIssueIds ?? []) {
+      const child = byIssue.get(childId)
+      if (!child || child.issue.state !== 'OPEN') continue
+      const own = prio.get(childId) ?? null
+      const outcome = reconcile(parentPrio, own)
+      if (!own && outcome.kind === 'set') {
+        const optionId = field.options[outcome.to]
+        if (!optionId) throw new Error(`Prio option "${outcome.to}" not found in the Prio issue field.`)
+        if (isRecent(child, ctx)) plan.skipped.push({ ref: child.issue.ref, reason: 'recently edited' })
+        else {
+          plan.writes.push({ type: 'prio', issueId: child.issue.id, ref: child.issue.ref, parentRef: parent.issue.ref, to: outcome.to, optionId })
+          prio.set(childId, outcome.to)
+        }
+      } else if (own && outcome.kind !== 'keep') {
+        const wanted = outcome.kind === 'set' ? `would be ${outcome.to}` : 'would leave its parent'
+        plan.skipped.push({ ref: child.issue.ref, reason: `Prio ${own} under ${parentPrio} ${parent.issue.ref} ${wanted} in the table; left as set` })
+      }
+      visit(child)
+    }
+  }
+
+  for (const item of snapshot.items) if ((item.issue.subIssueIds ?? []).length > 0 && !hasParent.has(item.issue.id)) visit(item)
+  return plan
+}
+
 /** Applies a write that succeeded to the in-memory snapshot. */
 export function applyWrite(snapshot: Snapshot, write: Write): void {
   switch (write.type) {
@@ -192,6 +239,9 @@ export function applyWrite(snapshot: Snapshot, write: Write): void {
     case 'endDate':
       for (const item of snapshot.items) if (item.id === write.itemId) item.endDate = write.to
       return
+    case 'prio':
+      for (const item of snapshot.items) if (item.issue.id === write.issueId) item.prio = write.to
+      return
     default: {
       const unreachable: never = write
       throw new Error(`Unknown write ${JSON.stringify(unreachable)}`)
@@ -203,7 +253,8 @@ export const STAGES: readonly { name: StageName; plan: (snapshot: Snapshot, ctx:
   { name: 'close', plan: planClose },
   { name: 'status', plan: planStatus },
   { name: 'blocking', plan: planBlocking },
-  { name: 'endDate', plan: planEndDate }
+  { name: 'endDate', plan: planEndDate },
+  { name: 'prio', plan: planPrio }
 ]
 
 /** Plans every stage against a copy, assuming each write succeeds. */
@@ -226,6 +277,8 @@ export function describeWrite(write: Write): string {
       return `${write.ref}: remove "blocked by" ${write.blockerRef}`
     case 'endDate':
       return `set End date of ${write.ref} from ${write.from ?? '(empty)'} to ${write.to}`
+    case 'prio':
+      return `set Prio of ${write.ref} to ${write.to} (from its parent ${write.parentRef})`
     default: {
       const unreachable: never = write
       throw new Error(`Unknown write ${JSON.stringify(unreachable)}`)

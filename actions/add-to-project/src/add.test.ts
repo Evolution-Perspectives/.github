@@ -94,3 +94,42 @@ test('an unknown issue fails the run', async () => {
   assert.equal(mutations.length, 0)
   assert.equal(logs.failed.length, 1)
 })
+
+// ---------- Prio inherited from the parent
+
+const PRIO_OPTIONS = ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'].map((name) => ({ id: `opt-${name}`, name }))
+const prioValue = (name: string) => ({ nodes: [{ name, field: { name: 'Prio' } }] })
+
+function issueWithPrio(over: { own?: string; parent?: string | null } = {}) {
+  return {
+    id: 'I_1',
+    number: 5,
+    repository: { nameWithOwner: 'org/app', owner: { issueFields: { nodes: [{ id: 'IFSS_prio', name: 'Prio', options: PRIO_OPTIONS }] } } },
+    issueFieldValues: over.own ? prioValue(over.own) : { nodes: [] },
+    parent: over.parent === null ? null : { issueFieldValues: over.parent ? prioValue(over.parent) : { nodes: [] } },
+    projectItems: { nodes: [] }
+  }
+}
+
+test('a new issue with a Prio-bearing parent and no Prio of its own takes the parent Prio', async () => {
+  const { mutations } = await run({ issue: issueWithPrio({ parent: '🌿 Planifié' }) })
+  assert.equal(mutations.length, 2)
+  assert.match(mutations[1]!.query, /setIssueFieldValue/)
+  assert.deepEqual([mutations[1]!.vars.issueId, mutations[1]!.vars.fieldId, mutations[1]!.vars.optionId], ['I_1', 'IFSS_prio', 'opt-🌿 Planifié'])
+})
+
+test('an issue that already has a Prio keeps it', async () => {
+  const { mutations } = await run({ issue: issueWithPrio({ own: '💧 Secondaire', parent: '🔥Urgent' }) })
+  assert.equal(mutations.length, 1)
+})
+
+test('no parent, or a parent without Prio, writes no Prio', async () => {
+  assert.equal((await run({ issue: issueWithPrio({ parent: null }) })).mutations.length, 1)
+  assert.equal((await run({ issue: issueWithPrio({ parent: undefined }) })).mutations.length, 1)
+})
+
+test('dry run and an issue already in the project write no Prio', async () => {
+  assert.equal((await run({ issue: issueWithPrio({ parent: '🌿 Planifié' }), inputs: { dryRun: true } })).mutations.length, 0)
+  const present = { ...issueWithPrio({ parent: '🌿 Planifié' }), projectItems: { nodes: [{ project: { id: PROJECT } }] } }
+  assert.equal((await run({ issue: present })).mutations.length, 0)
+})

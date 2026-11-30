@@ -36478,6 +36478,50 @@ function parseConfig(raw) {
     };
 }
 
+// The Prio rules shared by the actions: option names in urgency order and the reconciliation table
+// that brings a child's Prio in line with its parent's. Option and field IDs are resolved live by name.
+const PRIO_FIELD = 'Prio';
+/** Option names of the Prio issue field, most urgent first. The two spaces in the last one are in the field. */
+const PRIO_ORDER = ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'];
+/** 0 is the most urgent; null for a name that is not a Prio option. */
+function prioRank(name) {
+    const rank = PRIO_ORDER.indexOf(name);
+    return rank === -1 ? null : rank;
+}
+const KEEP = { kind: 'keep' };
+/**
+ * What happens to an open child whose parent has Prio `parent`:
+ * - Optionnel: every child goes down to Optionnel.
+ * - Secondaire, Planifié: a cap, children more urgent than the parent come down to its level.
+ * - Important: a cap and a floor, Urgent and Planifié children become Important.
+ * - Urgent: Important and Planifié children become Urgent; Secondaire and Optionnel children leave the parent.
+ * An empty child always takes the parent's Prio. A parent without a known Prio changes nothing.
+ */
+function reconcile(parent, child) {
+    const p = prioRank(parent);
+    if (p === null)
+        return KEEP;
+    const to = PRIO_ORDER[p];
+    const c = prioRank(child);
+    if (c === null)
+        return child ? KEEP : { kind: 'set', to };
+    const [urgent, important, planned, secondary, optional] = [0, 1, 2, 3, 4];
+    switch (p) {
+        case optional:
+            return c === optional ? KEEP : { kind: 'set', to };
+        case secondary:
+        case planned:
+            return c < p ? { kind: 'set', to } : KEEP;
+        case important:
+            return c === urgent || c === planned ? { kind: 'set', to } : KEEP;
+        default: // urgent
+            if (c === urgent)
+                return KEEP;
+            return c === important || c === planned ? { kind: 'set', to } : { kind: 'detach' };
+    }
+}
+
+// The four stages as pure planners over a snapshot, and the in-memory application of a write.
 // Status option names. IDs are always resolved live from the project, never stored.
 const STATUS = {
     done: '🏆 Done',
@@ -36648,6 +36692,58 @@ function planEndDate(snapshot, ctx) {
     }
     return plan;
 }
+/**
+ * Safety net for the event-driven Prio propagation: an open sub-issue with an empty Prio takes its
+ * parent's Prio, top-down through the subtree (this also covers an issue attached to a parent after it
+ * was created, which has no live event). Closed issues are left alone, and a closed parent gives nothing.
+ * A Prio a person set is never changed here: when it differs from what the reconciliation table would
+ * give, the sweep only reports it.
+ */
+function planPrio(snapshot, ctx) {
+    const plan = emptyPlan();
+    const field = snapshot.prioField;
+    if (!field)
+        return plan;
+    const byIssue = new Map(snapshot.items.map((item) => [item.issue.id, item]));
+    const hasParent = new Set(snapshot.items.flatMap((item) => item.issue.subIssueIds ?? []));
+    const prio = new Map(snapshot.items.map((item) => [item.issue.id, item.prio ?? null]));
+    const seen = new Set();
+    const visit = (parent) => {
+        if (seen.has(parent.issue.id))
+            return;
+        seen.add(parent.issue.id);
+        if (parent.issue.state !== 'OPEN')
+            return;
+        const parentPrio = prio.get(parent.issue.id) ?? null;
+        for (const childId of parent.issue.subIssueIds ?? []) {
+            const child = byIssue.get(childId);
+            if (!child || child.issue.state !== 'OPEN')
+                continue;
+            const own = prio.get(childId) ?? null;
+            const outcome = reconcile(parentPrio, own);
+            if (!own && outcome.kind === 'set') {
+                const optionId = field.options[outcome.to];
+                if (!optionId)
+                    throw new Error(`Prio option "${outcome.to}" not found in the Prio issue field.`);
+                if (isRecent(child, ctx))
+                    plan.skipped.push({ ref: child.issue.ref, reason: 'recently edited' });
+                else {
+                    plan.writes.push({ type: 'prio', issueId: child.issue.id, ref: child.issue.ref, parentRef: parent.issue.ref, to: outcome.to, optionId });
+                    prio.set(childId, outcome.to);
+                }
+            }
+            else if (own && outcome.kind !== 'keep') {
+                const wanted = outcome.kind === 'set' ? `would be ${outcome.to}` : 'would leave its parent';
+                plan.skipped.push({ ref: child.issue.ref, reason: `Prio ${own} under ${parentPrio} ${parent.issue.ref} ${wanted} in the table; left as set` });
+            }
+            visit(child);
+        }
+    };
+    for (const item of snapshot.items)
+        if ((item.issue.subIssueIds ?? []).length > 0 && !hasParent.has(item.issue.id))
+            visit(item);
+    return plan;
+}
 /** Applies a write that succeeded to the in-memory snapshot. */
 function applyWrite(snapshot, write) {
     switch (write.type) {
@@ -36675,6 +36771,11 @@ function applyWrite(snapshot, write) {
                 if (item.id === write.itemId)
                     item.endDate = write.to;
             return;
+        case 'prio':
+            for (const item of snapshot.items)
+                if (item.issue.id === write.issueId)
+                    item.prio = write.to;
+            return;
         default: {
             const unreachable = write;
             throw new Error(`Unknown write ${JSON.stringify(unreachable)}`);
@@ -36685,7 +36786,8 @@ const STAGES = [
     { name: 'close', plan: planClose },
     { name: 'status', plan: planStatus },
     { name: 'blocking', plan: planBlocking },
-    { name: 'endDate', plan: planEndDate }
+    { name: 'endDate', plan: planEndDate },
+    { name: 'prio', plan: planPrio }
 ];
 /** Plans every stage against a copy, assuming each write succeeds. */
 function planAll(snapshot, ctx) {
@@ -36707,6 +36809,8 @@ function describeWrite(write) {
             return `${write.ref}: remove "blocked by" ${write.blockerRef}`;
         case 'endDate':
             return `set End date of ${write.ref} from ${write.from ?? '(empty)'} to ${write.to}`;
+        case 'prio':
+            return `set Prio of ${write.ref} to ${write.to} (from its parent ${write.parentRef})`;
         default: {
             const unreachable = write;
             throw new Error(`Unknown write ${JSON.stringify(unreachable)}`);
@@ -36740,6 +36844,13 @@ const END_DATE_MUTATION = `
     }) { projectV2Item { id } }
   }
 `;
+const PRIO_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
+    }
+  }
+`;
 async function executeWrite(graphql, snapshot, write) {
     switch (write.type) {
         case 'close':
@@ -36764,6 +36875,9 @@ async function executeWrite(graphql, snapshot, write) {
                 date: write.to
             });
             return;
+        case 'prio':
+            await graphql(PRIO_MUTATION, { issueId: write.issueId, fieldId: snapshot.prioField.id, optionId: write.optionId });
+            return;
         default: {
             const unreachable = write;
             throw new Error(`Unknown write ${JSON.stringify(unreachable)}`);
@@ -36776,7 +36890,7 @@ async function executeWrite(graphql, snapshot, write) {
  */
 async function runStages(graphql, snapshot, config, clock, log, warn) {
     const ctx = { now: clock.now, recentMs: config.recentMs };
-    const applied = { close: 0, status: 0, blocking: 0, endDate: 0 };
+    const applied = { close: 0, status: 0, blocking: 0, endDate: 0, prio: 0 };
     const failed = [];
     const stages = [];
     let lastPause = 0;
@@ -36830,6 +36944,23 @@ const END_DATE_FIELD_QUERY = `
     }
   }
 `;
+const PRIO_FIELD_QUERY = `
+  query($projectId: ID!) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        owner {
+          ... on Organization {
+            issueFields(first: 50) {
+              nodes {
+                ... on IssueFieldSingleSelect { id name options { id name } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
 const ITEMS_QUERY = `
   query($projectId: ID!, $after: String) {
     node(id: $projectId) {
@@ -36847,6 +36978,9 @@ const ITEMS_QUERY = `
             }
             endDate: fieldValueByName(name: "End date") {
               ... on ProjectV2ItemFieldDateValue { date }
+            }
+            prio: fieldValueByName(name: "Prio") {
+              ... on ProjectV2ItemIssueFieldValue { issueFieldValue { ... on IssueFieldSingleSelectValue { name } } }
             }
             content {
               __typename
@@ -36899,10 +37033,19 @@ async function readEndDateField(graphql, projectId) {
         throw new Error(`End date field of project ${projectId} is not a date field (${field.dataType ?? 'unknown type'}).`);
     return { id: field.id };
 }
+/** The Prio issue field of the organization that owns the project, or null when it does not exist (the Prio stage is then off). */
+async function readPrioField(graphql, projectId) {
+    const res = await graphql(PRIO_FIELD_QUERY, { projectId });
+    const field = res?.node?.owner?.issueFields?.nodes?.find((f) => f.name === PRIO_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
 /** Reads every issue-backed item of the project (drafts and pull requests are ignored). */
 async function readSnapshot(graphql, projectId) {
     const statusField = await readStatusField(graphql, projectId);
     const endDateField = await readEndDateField(graphql, projectId);
+    const prioField = await readPrioField(graphql, projectId);
     const items = [];
     const truncated = [];
     const truncatedSubIssues = [];
@@ -36932,13 +37075,13 @@ async function readSnapshot(graphql, projectId) {
             if (c.blockedBy?.pageInfo?.hasNextPage)
                 truncated.push(issue.ref);
             const sprint = node.sprint?.startDate && node.sprint.duration ? { startDate: node.sprint.startDate, duration: node.sprint.duration } : null;
-            items.push({ id: node.id, updatedAt: node.updatedAt, status: node.fieldValueByName?.name ?? null, sprint, endDate: node.endDate?.date ?? null, issue });
+            items.push({ id: node.id, updatedAt: node.updatedAt, status: node.fieldValueByName?.name ?? null, sprint, endDate: node.endDate?.date ?? null, prio: node.prio?.issueFieldValue?.name ?? null, issue });
         }
         if (!page.pageInfo?.hasNextPage)
             break;
         after = page.pageInfo.endCursor ?? null;
     }
-    return { projectId, statusField, endDateField, items, truncated, truncatedSubIssues };
+    return { projectId, statusField, prioField, endDateField, items, truncated, truncatedSubIssues };
 }
 
 function writeSummary(core, data) {

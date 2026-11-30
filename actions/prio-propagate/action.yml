@@ -1,0 +1,35 @@
+name: Propagate Prio to sub-issues
+description: Apply the Prio reconciliation table from an issue to its open sub-issues, down the whole subtree.
+inputs:
+  issue_node_id:
+    description: Node ID of the issue whose Prio just changed.
+    required: true
+  field_name:
+    description: Name of the issue field that changed, from the event. Empty when unknown; any name other than "Prio" is ignored.
+    required: false
+    default: ""
+  source_repository:
+    description: Repository where the source event originated.
+    required: false
+    default: unknown
+  project_id:
+    description: Projects v2 node ID, used to send a detached sub-issue back to Backlog.
+    required: true
+  max_writes:
+    description: Maximum number of writes per run; the run stops writing when it is reached.
+    required: false
+    default: "100"
+  dry_run:
+    description: If true, report what would change without writing.
+    required: false
+    default: "false"
+  debug:
+    description: Enable verbose logs.
+    required: false
+    default: "false"
+  token:
+    description: PAT used for GitHub API calls.
+    required: true
+runs:
+  using: node24
+  main: dist/index.js
