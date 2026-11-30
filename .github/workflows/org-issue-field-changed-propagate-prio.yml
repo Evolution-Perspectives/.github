@@ -1,0 +1,28 @@
+# MANAGED by Evolution-Perspectives/.github (.github/managed-workflows). Do not edit here: the next deploy overwrites this file.
+name: Org / Issue field changed → propagate Prio
+
+# Event-driven only: no manual trigger and no inputs, because this file runs with the org token.
+# The event fires for every issue field of the organization; the action ignores all but Prio.
+on:
+  issues:
+    types:
+      - field_added
+      - field_removed
+
+# One issue is handled by one run at a time and in order. `queue: max` keeps every event instead of
+# replacing the pending one, so nothing is lost when many things happen at once.
+concurrency:
+  group: org-issue-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  propagate-prio:
+    uses: Evolution-Perspectives/.github/.github/workflows/engine-propagate-prio.yml@main
+    with:
+      project_id: PVT_kwDOCIcusc4BOGrD
+      issue_node_id: ${{ github.event.issue.node_id }}
+      field_name: ${{ github.event.issue_field.name }}
+      source_repository: ${{ github.repository }}
+    secrets:
+      automation_pat: ${{ secrets.EP_AUTOMATION_PAT }}

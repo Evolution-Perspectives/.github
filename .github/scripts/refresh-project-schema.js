@@ -68,6 +68,7 @@ query($org: String!, $number: Int!) {
       nodes {
         __typename
         ... on IssueFieldCommon { name dataType description visibility }
+        ... on IssueFieldSingleSelect { options { id name color description priority } }
       }
     }
     projectV2(number: $number) {
@@ -433,12 +434,13 @@ function buildFiles(org) {
   // Org-level issue fields (distinct from project fields). May be empty.
   files.set(
     'issue-fields.json',
-    org.issueFields.nodes.filter(Boolean).map(({ __typename, name, dataType, description, visibility }) => ({
+    org.issueFields.nodes.filter(Boolean).map(({ __typename, name, dataType, description, visibility, options }) => ({
       name,
       type: __typename,
       dataType,
       description: description || null,
       visibility,
+      ...(options ? { options: options.map(({ id, name: optionName, color, description: optionDescription }) => ({ name: optionName, id, color, description: optionDescription || null })) } : {}),
     }))
   );
 

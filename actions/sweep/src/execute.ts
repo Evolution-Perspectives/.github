@@ -33,6 +33,14 @@ const END_DATE_MUTATION = `
   }
 `
 
+const PRIO_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
+    }
+  }
+`
+
 export interface Failure {
   stage: StageName
   what: string
@@ -69,6 +77,9 @@ export async function executeWrite(graphql: GraphQL, snapshot: Snapshot, write: 
         date: write.to
       })
       return
+    case 'prio':
+      await graphql(PRIO_MUTATION, { issueId: write.issueId, fieldId: snapshot.prioField!.id, optionId: write.optionId })
+      return
     default: {
       const unreachable: never = write
       throw new Error(`Unknown write ${JSON.stringify(unreachable)}`)
@@ -94,7 +105,7 @@ export async function runStages(
   warn: (message: string) => void
 ): Promise<RunOutcome> {
   const ctx: PlanContext = { now: clock.now, recentMs: config.recentMs }
-  const applied: Record<StageName, number> = { close: 0, status: 0, blocking: 0, endDate: 0 }
+  const applied: Record<StageName, number> = { close: 0, status: 0, blocking: 0, endDate: 0, prio: 0 }
   const failed: Failure[] = []
   const stages: StagePlan[] = []
   let lastPause = 0

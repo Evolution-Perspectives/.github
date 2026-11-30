@@ -11,7 +11,7 @@ Workflow changes may have destructive side effects (for example deleting issues)
 - `.github/workflows/`: flat (GitHub requirement), grouped by file name prefix: `engine-` reusable wrapper (one per action), `org-` issue-event caller, `hook-` fed by `repository_dispatch` (no sender exists today), `ops-` maintenance and schedules, `ci-` validation.
 - An `engine-*.yml` calls exactly one action by full path at `main`, a `v<number>` tag or a full SHA, never a feature branch. `node .github/scripts/check-actions-layout.js` enforces this in CI.
 - Workflows resolve project field and option IDs live by name; `docs/project-schema/` is a cached snapshot, never read at runtime.
-- Board events (Status change, item removed) have no live trigger: there is no org webhook or relay and none is hosted. The scheduled sweep (`add-project-sweep`) is the safety net, and per-repo callers (`add-managed-workflows`) cover issue events.
+- Board events (Status change, item removed) have no live trigger: there is no org webhook or relay and none is hosted. Organization issue fields do have one (`issues: field_added, field_removed`): Prio is an issue field for that reason (`add-prio-propagation`). The scheduled sweep (`add-project-sweep`) is the safety net, and per-repo callers (`add-managed-workflows`) cover issue events.
 
 ## OpenSpec state
 

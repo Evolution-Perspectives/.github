@@ -221,3 +221,60 @@ test('End date writes count toward the cap', async () => {
   assert.equal(board.mutations.length, 0)
   assert.match(logs.failed[0]!, /Planned 1 write\(s\), above the cap of 0/)
 })
+
+// ---------- prio stage
+
+const PRIO = { u: '🔥Urgent', i: '⚡Important', p: '🌿 Planifié', s: '💧 Secondaire', o: '🪼  Optionnel' }
+
+/** P (Planifié) > A (empty) > A1 (empty); P > B (Urgent, set by a person); P > C (closed, empty); P > D (empty, but recently edited). */
+const prioTree = (extra: Partial<BoardSpec> = {}): BoardSpec => ({
+  prioField: true,
+  issues: [
+    { id: 'P', number: 1, state: 'OPEN', subs: ['A', 'B', 'C', 'D'] },
+    { id: 'A', number: 2, state: 'OPEN', subs: ['A1'] },
+    { id: 'A1', number: 3, state: 'OPEN' },
+    { id: 'B', number: 4, state: 'OPEN' },
+    { id: 'C', number: 5, state: 'CLOSED', stateReason: 'COMPLETED' },
+    { id: 'D', number: 6, state: 'OPEN', updatedAt: '2026-11-05T01:59:00Z' }
+  ],
+  items: [
+    { id: 'PVTI_P', issue: 'P', status: '🌱 In Progress', prio: PRIO.p },
+    { id: 'PVTI_A', issue: 'A', status: '🌱 In Progress' },
+    { id: 'PVTI_A1', issue: 'A1', status: '🌱 In Progress' },
+    { id: 'PVTI_B', issue: 'B', status: '🌱 In Progress', prio: PRIO.u },
+    { id: 'PVTI_C', issue: 'C', status: '🏆 Done' },
+    { id: 'PVTI_D', issue: 'D', status: '🌱 In Progress' }
+  ],
+  ...extra
+})
+
+test('an empty Prio takes its parent Prio down the subtree; set, closed and recently edited ones are not changed', async () => {
+  const { board, logs } = await run(prioTree(), config())
+  assert.deepEqual(board.mutations.map((m) => m.kind), ['prio', 'prio'])
+  assert.equal(board.items.get('PVTI_A')!.prio, PRIO.p)
+  assert.equal(board.items.get('PVTI_A1')!.prio, PRIO.p)
+  assert.equal(board.items.get('PVTI_B')!.prio, PRIO.u) // a person's value stays
+  assert.equal(board.items.get('PVTI_C')!.prio ?? null, null) // closed: untouched
+  assert.equal(board.items.get('PVTI_D')!.prio ?? null, null) // recently edited: skipped
+  assert.ok(logs.summary.some((l) => l.includes('org/app#4') && l.includes('would be 🌿 Planifié')))
+  assert.ok(logs.summary.some((l) => l.includes('org/app#6: recently edited')))
+  assert.equal(logs.failed.length, 0)
+})
+
+test('the prio stage is idempotent and a dry run writes nothing', async () => {
+  const dry = await run(prioTree(), config({ dryRun: true }))
+  assert.equal(dry.board.mutations.length, 0)
+  assert.ok(dry.logs.info.some((l) => l.startsWith('[dry-run] Would set Prio of org/app#2')))
+  const first = await run(prioTree(), config())
+  const again = await run(prioTree(), config(), first.board)
+  assert.equal(first.board.mutations.length, 2)
+  assert.equal(again.board.mutations.length, 2) // nothing new
+})
+
+test('a closed parent gives nothing, and no Prio field means no prio stage', async () => {
+  const closedParent = prioTree()
+  closedParent.issues[0]!.state = 'CLOSED'
+  closedParent.issues[0]!.stateReason = 'COMPLETED'
+  assert.equal((await run(closedParent, config())).board.mutations.filter((m) => m.kind === 'prio').length, 0)
+  assert.equal((await run(prioTree({ prioField: false }), config())).board.mutations.length, 0)
+})

@@ -46,10 +46,10 @@
     "dataType": "PARENT_ISSUE"
   },
   {
-    "name": "Prio",
+    "name": "Prio (ancien)",
     "id": "PVTSSF_lADOCIcusc4BOGrDzg852o8",
     "dataType": "SINGLE_SELECT",
-    "optionsFile": "options/prio.json"
+    "optionsFile": "options/prio-ancien.json"
   },
   {
     "name": "Fiabilite",
@@ -127,5 +127,17 @@
     "name": "Texte libre",
     "id": "PVTF_lADOCIcusc4BOGrDzhotojc",
     "dataType": "TEXT"
+  },
+  {
+    "name": "Validation",
+    "id": "PVTMSF_lADOCIcusc4BOGrDzhqHFEY",
+    "dataType": "MULTI_SELECT",
+    "optionsFile": "options/validation.json"
+  },
+  {
+    "name": "Prio",
+    "id": "PVTSSF_lADOCIcusc4BOGrDzhsBED4",
+    "dataType": "SINGLE_SELECT",
+    "optionsFile": "options/prio.json"
   }
 ]

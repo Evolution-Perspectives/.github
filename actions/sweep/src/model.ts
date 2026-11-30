@@ -30,6 +30,7 @@ export interface Item {
   status: string | null // Status option name, null when empty
   sprint?: SprintValue | null
   endDate?: string | null // End date field value, YYYY-MM-DD
+  prio?: string | null // Prio issue field option name, null or absent when empty
   issue: Issue
 }
 
@@ -38,9 +39,15 @@ export interface StatusField {
   options: Record<string, string> // option name -> option id, resolved live
 }
 
+export interface PrioField {
+  id: string
+  options: Record<string, string> // option name -> option id, resolved live
+}
+
 export interface Snapshot {
   projectId: string
   statusField: StatusField
+  prioField?: PrioField | null // null or absent when the organization has no Prio issue field
   endDateField: { id: string }
   items: Item[]
   truncated: string[] // issues with more than 50 blockers (only the first 50 were read)
@@ -52,6 +59,7 @@ export type Write =
   | { type: 'status'; itemId: string; ref: string; from: string | null; optionName: string; optionId: string }
   | { type: 'unblock'; issueId: string; blockingIssueId: string; ref: string; blockerRef: string }
   | { type: 'endDate'; itemId: string; ref: string; from: string | null; to: string }
+  | { type: 'prio'; issueId: string; ref: string; parentRef: string; to: string; optionId: string }
 
 export interface Skipped {
   ref: string
@@ -70,7 +78,7 @@ export interface Plan {
   mismatches: Mismatch[]
 }
 
-export type StageName = 'close' | 'status' | 'blocking' | 'endDate'
+export type StageName = 'close' | 'status' | 'blocking' | 'endDate' | 'prio'
 
 export interface StagePlan extends Plan {
   name: StageName

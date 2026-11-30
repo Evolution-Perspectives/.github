@@ -36446,6 +36446,49 @@ async function main(run) {
     }
 }
 
+// The Prio rules shared by the actions: option names in urgency order and the reconciliation table
+// that brings a child's Prio in line with its parent's. Option and field IDs are resolved live by name.
+const PRIO_FIELD = 'Prio';
+/** Option names of the Prio issue field, most urgent first. The two spaces in the last one are in the field. */
+const PRIO_ORDER = ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'];
+/** 0 is the most urgent; null for a name that is not a Prio option. */
+function prioRank(name) {
+    const rank = PRIO_ORDER.indexOf(name);
+    return rank === -1 ? null : rank;
+}
+const KEEP = { kind: 'keep' };
+/**
+ * What happens to an open child whose parent has Prio `parent`:
+ * - Optionnel: every child goes down to Optionnel.
+ * - Secondaire, Planifié: a cap, children more urgent than the parent come down to its level.
+ * - Important: a cap and a floor, Urgent and Planifié children become Important.
+ * - Urgent: Important and Planifié children become Urgent; Secondaire and Optionnel children leave the parent.
+ * An empty child always takes the parent's Prio. A parent without a known Prio changes nothing.
+ */
+function reconcile(parent, child) {
+    const p = prioRank(parent);
+    if (p === null)
+        return KEEP;
+    const to = PRIO_ORDER[p];
+    const c = prioRank(child);
+    if (c === null)
+        return child ? KEEP : { kind: 'set', to };
+    const [urgent, important, planned, secondary, optional] = [0, 1, 2, 3, 4];
+    switch (p) {
+        case optional:
+            return c === optional ? KEEP : { kind: 'set', to };
+        case secondary:
+        case planned:
+            return c < p ? { kind: 'set', to } : KEEP;
+        case important:
+            return c === urgent || c === planned ? { kind: 'set', to } : KEEP;
+        default: // urgent
+            if (c === urgent)
+                return KEEP;
+            return c === important || c === planned ? { kind: 'set', to } : { kind: 'detach' };
+    }
+}
+
 // Input validation shared by every action. Inputs reach GraphQL only after passing these checks.
 const NODE_ID_PATTERN = /^[A-Za-z0-9_+/=-]+$/;
 /** True for an empty value or the literal strings a caller sends for a missing value. */
@@ -36460,6 +36503,37 @@ const ISSUE_QUERY = `
         number
         repository {
           nameWithOwner
+          owner {
+            ... on Organization {
+              issueFields(first: 50) {
+                nodes {
+                  ... on IssueFieldSingleSelect {
+                    id
+                    name
+                    options { id name }
+                  }
+                }
+              }
+            }
+          }
+        }
+        issueFieldValues(first: 20) {
+          nodes {
+            ... on IssueFieldSingleSelectValue {
+              name
+              field { ... on IssueFieldSingleSelect { name } }
+            }
+          }
+        }
+        parent {
+          issueFieldValues(first: 20) {
+            nodes {
+              ... on IssueFieldSingleSelectValue {
+                name
+                field { ... on IssueFieldSingleSelect { name } }
+              }
+            }
+          }
         }
         projectItems(first: 100) {
           nodes {
@@ -36495,6 +36569,13 @@ const SET_STATUS_MUTATION = `
       projectV2Item {
         id
       }
+    }
+  }
+`;
+const SET_PRIO_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
     }
   }
 `;
@@ -36557,6 +36638,13 @@ async function addToProject({ graphql, core }, inputs) {
         core.info(`Issue number input: ${issueNumber}`);
         core.info(`Already present: ${alreadyPresent}`);
     }
+    // An issue that already has a parent with a Prio, and none of its own, starts with the parent's Prio.
+    // The parent is often not linked yet when the issue is opened; the weekly sweep fills those later.
+    const prioOf = (values) => values?.nodes?.find((v) => v.field?.name === PRIO_FIELD)?.name ?? null;
+    const inherited = reconcile(prioOf(issue.parent?.issueFieldValues), prioOf(issue.issueFieldValues));
+    const prioField = issue.repository.owner?.issueFields?.nodes?.find((f) => f.name === PRIO_FIELD);
+    const prioOption = inherited.kind === 'set' ? prioField?.options?.find((o) => o.name === inherited.to) : undefined;
+    const inheritsPrio = inherited.kind === 'set' && !prioOf(issue.issueFieldValues) && !!prioField?.id && !!prioOption;
     let status;
     if (alreadyPresent) {
         status = 'already-present';
@@ -36575,6 +36663,10 @@ async function addToProject({ graphql, core }, inputs) {
                 optionId: statusOptionId
             });
         }
+    }
+    if (inheritsPrio && inherited.kind === 'set' && !dryRun && status === 'added' && prioField?.id && prioOption) {
+        await graphql(SET_PRIO_MUTATION, { issueId: issueNodeId, fieldId: prioField.id, optionId: prioOption.id });
+        core.info(`Issue ${issueRef}: Prio set to ${inherited.to} from its parent`);
     }
     core.info(`Issue ${issueRef}: ${status}`);
     await core.summary

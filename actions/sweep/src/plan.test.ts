@@ -133,7 +133,7 @@ test('a blocker closed by the close stage of the same run counts as closed', () 
   ])
   assert.equal(planBlocking(snap, ctx).writes.length, 0) // before the close, the blocker is open
   const stages = planAll(snap, ctx)
-  assert.deepEqual(stages.map((s) => [s.name, s.writes.length]), [['close', 1], ['status', 0], ['blocking', 1], ['endDate', 0]])
+  assert.deepEqual(stages.map((s) => [s.name, s.writes.length]), [['close', 1], ['status', 0], ['blocking', 1], ['endDate', 0], ['prio', 0]])
   assert.equal(snap.items[0]!.issue.state, 'OPEN') // planAll works on a copy
 })
 
@@ -291,7 +291,7 @@ test('a recently edited project is skipped and listed', () => {
   assert.deepEqual(plan.skipped, [{ ref: 'org/app#1', reason: 'recently edited' }])
 })
 
-test('planAll runs the end date stage last and a project closed by the close stage is not written', () => {
+test('planAll runs the end date stage after the close stages and a project closed by the close stage is not written', () => {
   const snap = tree([
     { n: 1, type: 'Projet', subs: [3] },
     { n: 2, type: 'Projet', subs: [3] },
@@ -299,7 +299,7 @@ test('planAll runs the end date stage last and a project closed by the close sta
   ])
   snap.items[0]!.status = STATUS.done // open but Done: the close stage closes it
   const stages = planAll(snap, ctx)
-  assert.deepEqual(stages.map((s) => s.name), ['close', 'status', 'blocking', 'endDate'])
+  assert.deepEqual(stages.map((s) => s.name), ['close', 'status', 'blocking', 'endDate', 'prio'])
   assert.deepEqual(endWrites(stages[3]!), [['org/app#2', null, '2026-11-12']])
 })
 

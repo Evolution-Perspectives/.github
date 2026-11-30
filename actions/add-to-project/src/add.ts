@@ -1,5 +1,6 @@
 // Adds an issue to the org project and optionally sets its Status.
 import type { Deps } from '../../../lib/types.ts'
+import { PRIO_FIELD, reconcile } from '../../../lib/prio.ts'
 import { isMissing, isNodeId } from '../../../lib/validate.ts'
 
 export interface Inputs {
@@ -16,11 +17,20 @@ interface StatusFieldResult {
   node?: { field?: { id?: string; options?: { id: string; name: string }[] } | null } | null
 }
 
+interface PrioValues {
+  nodes?: { name?: string; field?: { name?: string } | null }[]
+}
+
 interface IssueResult {
   node?: {
     id: string
     number: number
-    repository: { nameWithOwner: string }
+    repository: {
+      nameWithOwner: string
+      owner?: { issueFields?: { nodes?: { id?: string; name?: string; options?: { id: string; name: string }[] }[] } }
+    }
+    issueFieldValues?: PrioValues
+    parent?: { issueFieldValues?: PrioValues } | null
     projectItems?: { nodes?: { project?: { id?: string } | null }[] }
   } | null
 }
@@ -37,6 +47,37 @@ const ISSUE_QUERY = `
         number
         repository {
           nameWithOwner
+          owner {
+            ... on Organization {
+              issueFields(first: 50) {
+                nodes {
+                  ... on IssueFieldSingleSelect {
+                    id
+                    name
+                    options { id name }
+                  }
+                }
+              }
+            }
+          }
+        }
+        issueFieldValues(first: 20) {
+          nodes {
+            ... on IssueFieldSingleSelectValue {
+              name
+              field { ... on IssueFieldSingleSelect { name } }
+            }
+          }
+        }
+        parent {
+          issueFieldValues(first: 20) {
+            nodes {
+              ... on IssueFieldSingleSelectValue {
+                name
+                field { ... on IssueFieldSingleSelect { name } }
+              }
+            }
+          }
         }
         projectItems(first: 100) {
           nodes {
@@ -74,6 +115,14 @@ const SET_STATUS_MUTATION = `
       projectV2Item {
         id
       }
+    }
+  }
+`
+
+const SET_PRIO_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
     }
   }
 `
@@ -144,6 +193,14 @@ export async function addToProject({ graphql, core }: Deps, inputs: Inputs): Pro
     core.info(`Already present: ${alreadyPresent}`)
   }
 
+  // An issue that already has a parent with a Prio, and none of its own, starts with the parent's Prio.
+  // The parent is often not linked yet when the issue is opened; the weekly sweep fills those later.
+  const prioOf = (values?: PrioValues): string | null => values?.nodes?.find((v) => v.field?.name === PRIO_FIELD)?.name ?? null
+  const inherited = reconcile(prioOf(issue.parent?.issueFieldValues), prioOf(issue.issueFieldValues))
+  const prioField = issue.repository.owner?.issueFields?.nodes?.find((f) => f.name === PRIO_FIELD)
+  const prioOption = inherited.kind === 'set' ? prioField?.options?.find((o) => o.name === inherited.to) : undefined
+  const inheritsPrio = inherited.kind === 'set' && !prioOf(issue.issueFieldValues) && !!prioField?.id && !!prioOption
+
   let status: 'already-present' | 'dry-run' | 'added'
   if (alreadyPresent) {
     status = 'already-present'
@@ -160,6 +217,10 @@ export async function addToProject({ graphql, core }: Deps, inputs: Inputs): Pro
         optionId: statusOptionId
       })
     }
+  }
+  if (inheritsPrio && inherited.kind === 'set' && !dryRun && status === 'added' && prioField?.id && prioOption) {
+    await graphql(SET_PRIO_MUTATION, { issueId: issueNodeId, fieldId: prioField.id, optionId: prioOption.id })
+    core.info(`Issue ${issueRef}: Prio set to ${inherited.to} from its parent`)
   }
 
   core.info(`Issue ${issueRef}: ${status}`)

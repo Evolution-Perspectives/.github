@@ -1,0 +1,60 @@
+name: Engine / Propagate Prio to sub-issues
+
+on:
+  workflow_call:
+    inputs:
+      issue_node_id:
+        description: Node ID of the issue whose Prio just changed.
+        required: true
+        type: string
+      field_name:
+        description: Name of the issue field that changed, from the event. Any name other than "Prio" is ignored.
+        required: false
+        type: string
+        default: ""
+      source_repository:
+        description: Repository where the source event originated.
+        required: false
+        type: string
+        default: unknown
+      project_id:
+        description: Projects v2 node ID, used to send a detached sub-issue back to Backlog.
+        required: true
+        type: string
+      dry_run:
+        description: If true, report what would change without writing.
+        required: false
+        type: string
+        default: "false"
+      debug:
+        description: Enable verbose logs.
+        required: false
+        type: string
+        default: "false"
+      runner:
+        description: Runner label for the job. Empty or omitted means the GitHub-hosted ubuntu-latest; the managed callers in private repositories pass the label of the self-hosted pool.
+        required: false
+        type: string
+        default: ubuntu-latest
+    secrets:
+      automation_pat:
+        description: PAT with repo and project write scope.
+        required: true
+
+jobs:
+  propagate-prio:
+    name: Apply the Prio table to the sub-issues
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: Evolution-Perspectives/.github/actions/prio-propagate@main
+        with:
+          issue_node_id: ${{ inputs.issue_node_id }}
+          field_name: ${{ inputs.field_name }}
+          source_repository: ${{ inputs.source_repository }}
+          project_id: ${{ inputs.project_id }}
+          dry_run: ${{ inputs.dry_run }}
+          debug: ${{ inputs.debug }}
+          token: ${{ secrets.automation_pat }}
