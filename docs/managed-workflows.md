@@ -45,9 +45,13 @@ All ten repositories now hold the three callers on their default branch and the 
 
 ## Fourth caller: Prio propagation (2026-11-30)
 
-`org-issue-field-changed-propagate-prio.yml` reacts to `issues: field_added` and `field_removed` (organization issue fields), the only live trigger available for Prio. It was deployed with the same procedure to the ten repositories above (`corium`, created since, was left out: it has no `EP_AUTOMATION_PAT` secret), after `v1` was moved to include its engine; every sync pull request touched only that file, carried `[skip ci]` and triggered zero workflow runs.
+`org-issue-field-changed-propagate-prio.yml` reacts to `issues: field_added` and `field_removed` (organization issue fields), the only live trigger available for Prio. It was deployed with the same procedure to the ten repositories above (`corium`, created since, joined afterwards, see below), after `v1` was moved to include its engine; every sync pull request touched only that file, carried `[skip ci]` and triggered zero workflow runs.
 
 Unlike the other callers its event fires on every issue field change of the organization, not on one narrow event, so the caller's job is guarded with `if: github.event.issue_field.name == 'Prio'`: the other fields never reach a runner (the action also ignores them). Each Prio write made with the automation PAT retriggers it on the written issue, and those runs find nothing to change: the sweep backfill of 2026-11-30 produced 162 such runs in `hubspot-theme` alone, all green. The guard was added the same day after seeing that volume.
+
+## `corium` joins (2026-11-30)
+
+`corium` (the AI tool configuration sync package, created 2026-11-25) was missing from the rollout: the scheduled dry run listed it with four callers to add and no secret. Its `repos` entry sets `manageSecret: true`, so the deploy stores `EP_AUTOMATION_PAT` there like in `it-lab` and `maquette-demo-sites-web`. Its own `ci.yml` and `release.yml` run on every `push`, so the sync commits carry `[skip ci]` like everywhere else, and the deploy was checked for zero workflow runs before and after the merge.
 
 Two things the rollout taught:
 

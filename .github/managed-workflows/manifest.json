@@ -13,6 +13,9 @@
     },
     "maquette-demo-sites-web": {
       "manageSecret": true
+    },
+    "corium": {
+      "manageSecret": true
     }
   }
 }
