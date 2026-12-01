@@ -8,13 +8,16 @@
   "exclude": [],
   "manageSecret": false,
   "repos": {
+    "corium": {
+      "manageSecret": true
+    },
     "it-lab": {
       "manageSecret": true
     },
     "maquette-demo-sites-web": {
       "manageSecret": true
     },
-    "corium": {
+    "nexus-forge": {
       "manageSecret": true
     }
   }
