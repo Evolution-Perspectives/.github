@@ -1,5 +1,6 @@
 // Deploys the managed callers (and the repo secret) to the org repositories through one pull request each.
 import type { CoreLike } from '../../../lib/types.ts'
+import { withRetry } from '../../../lib/retry.ts'
 import type { Client } from './client.ts'
 import type { Manifest, RepoResult } from './model.ts'
 import { BRANCH, SECRET_NAME } from './model.ts'
@@ -11,6 +12,8 @@ export interface DeployOptions {
   rotateSecret: boolean
   /** The value stored as the repo secret; masked in all logs. */
   secretValue: string
+  /** Test hook: replaces the real sleep between read retries. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 // The marker keeps the repositories' own push and pull_request workflows (CI, and above all the deploys
@@ -30,6 +33,14 @@ const prBody = (names: { add: string[]; update: string[]; remove: string[] }): s
     'These callers react to issue events and delegate to the reusable workflows in `.github`. Do not edit them here: the next deploy overwrites them.'
   ].join('\n')
 
+/** The message of an error, with its name and HTTP status when the message is empty (octokit can produce those). */
+function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  if (error.message) return error.message
+  const status = (error as { status?: number }).status
+  return `${error.name || 'Error'} with an empty message${status ? ` (HTTP ${status})` : ''}`
+}
+
 export async function deploy(core: CoreLike, client: Client, templates: Map<string, string>, manifest: Manifest, options: DeployOptions): Promise<RepoResult[]> {
   if (options.secretValue) core.setSecret(options.secretValue)
   const orgRepos = await client.listRepos()
@@ -41,11 +52,15 @@ export async function deploy(core: CoreLike, client: Client, templates: Map<stri
     const defaultBranch = infoByName.get(config.name)?.defaultBranch ?? 'main'
     let result: RepoResult = { repo: config.name, plan: { add: [], update: [], remove: [], conflicts: [] }, secret: 'unknown', secretSet: false, mode: 'in-sync' }
     try {
-      const empty = await client.isEmpty(config.name)
-      const existing = empty ? new Map<string, string>() : await client.readCallers(config.name, defaultBranch)
+      // The reads change nothing, so any failure is retried: an unexplained blip (one dry run failed on a
+      // read with an empty error message) must not fail the run. Writes below are never retried blindly.
+      const { empty, existing, secret } = await withRetry(async () => {
+        const isEmpty = await client.isEmpty(config.name)
+        const files = isEmpty ? new Map<string, string>() : await client.readCallers(config.name, defaultBranch)
+        return { empty: isEmpty, existing: files, secret: await client.secretStatus(config.name, SECRET_NAME) }
+      }, { attempts: 3, delayMs: 2000, retryOn: /[\s\S]*/, sleep: options.sleep })
       const desired = desiredFiles(templates, config)
       const plan = planRepo(desired, existing)
-      const secret = await client.secretStatus(config.name, SECRET_NAME)
       result = { ...result, plan, secret }
 
       const needsSecret = config.manageSecret && Boolean(options.secretValue) && (secret === 'missing' || (options.rotateSecret && secret !== 'unknown'))
@@ -73,7 +88,7 @@ export async function deploy(core: CoreLike, client: Client, templates: Map<stri
       }
     } catch (error) {
       result.mode = 'failed'
-      result.error = error instanceof Error ? error.message : String(error)
+      result.error = errorText(error)
       core.warning(`${config.name}: ${result.error}`)
     }
     results.push(result)

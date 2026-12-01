@@ -15,6 +15,7 @@ export interface FakeClient extends Client {
   messages: string[] // commit messages and pull request titles sent
   commits: string[] // one entry per commit made on a sync branch
   failOn: Set<string> // "<method>:<repo>"
+  failOnce: Set<string> // "<method>:<repo>", fails the first call only
 }
 
 export function makeClient(repos: FakeRepo[]): FakeClient {
@@ -23,9 +24,11 @@ export function makeClient(repos: FakeRepo[]): FakeClient {
   const messages: string[] = []
   const commits: string[] = []
   const failOn = new Set<string>()
+  const failOnce = new Set<string>()
   const get = (repo: string) => state.get(repo)!
   const record = (method: string, repo: string, extra = ''): void => {
     calls.push(`${method}:${repo}${extra ? `:${extra}` : ''}`)
+    if (failOnce.delete(`${method}:${repo}`)) throw new Error('')
     if (failOn.has(`${method}:${repo}`)) throw new Error(`${method} failed for ${repo}`)
   }
 
@@ -35,6 +38,7 @@ export function makeClient(repos: FakeRepo[]): FakeClient {
     messages,
     commits,
     failOn,
+    failOnce,
     async listRepos() { return [...state.values()].map((r) => r.info) },
     async isEmpty(repo) { return Boolean(get(repo).empty) },
     async readCallers(repo, branch) {

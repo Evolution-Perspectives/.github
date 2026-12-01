@@ -132,3 +132,22 @@ test('the sync branch is created by exactly one commit, never at an existing unm
   assert.ok(client.messages.every((m) => m.includes('[skip ci]')))
   assert.ok(!client.calls.some((c) => c.startsWith('resetBranch')))
 })
+
+test('a read that fails once is retried and the repo is still planned', async () => {
+  const client = makeClient([repo('a')])
+  client.failOnce.add('readCallers:a')
+  const f = fakes(() => ({}))
+  const results = await deploy(f.core, client, TEMPLATES, MANIFEST, options({ dryRun: true, sleep: async () => {} }))
+  assert.equal(results[0]!.mode, 'dry-run')
+  assert.equal(client.calls.filter((c) => c.startsWith('readCallers:a')).length, 2)
+})
+
+test('a read that keeps failing fails the repo with a readable error, after three tries', async () => {
+  const client = makeClient([repo('a')])
+  client.failOn.add('readCallers:a')
+  const f = fakes(() => ({}))
+  const results = await deploy(f.core, client, TEMPLATES, MANIFEST, options({ dryRun: true, sleep: async () => {} }))
+  assert.equal(results[0]!.mode, 'failed')
+  assert.equal(client.calls.filter((c) => c.startsWith('readCallers:a')).length, 3)
+  assert.match(results[0]!.error!, /readCallers failed for a/)
+})
