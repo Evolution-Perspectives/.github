@@ -61,6 +61,12 @@ Two things the rollout taught:
 Deploys to the production-deploying repositories (`way2be`, `hubspot-theme`, `template-formations`, `intercobot`, `maquette-demo-sites-web`, `mylea`) triggered no deploy: their latest deploy runs predate the rollout.
 
 
+## `nexus-forge` joins (2026-12-01)
+
+`nexus-forge` was created 2026-12-01 and rolled out the same day with the same procedure as `corium`: `manageSecret: true` in the manifest (merged first, the deploy reads the manifest from `main`), then a real run with `repos=nexus-forge`. The sync pull request touched only the four `org-*.yml` files, carried `[skip ci]` and triggered zero workflow runs, the merge too. A disposable issue was added to the project on open and got Status Done on close, then was deleted. A full dry run reports all twelve repositories `in-sync`.
+
+A new repository is not picked up by itself: the weekly dry run only reports it. After creating one, add it to the manifest if it needs the secret and run the deploy with `repos=<name>`. One dry run failed once for `it-lab` with an empty error and passed on rerun.
+
 ## Repository rulesets (this repository)
 
 Two active rulesets protect the refs the callers depend on (they apply to a public repository on the Free plan):
