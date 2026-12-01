@@ -36541,6 +36541,15 @@ const prBody = (names) => [
     '',
     'These callers react to issue events and delegate to the reusable workflows in `.github`. Do not edit them here: the next deploy overwrites them.'
 ].join('\n');
+/** The message of an error, with its name and HTTP status when the message is empty (octokit can produce those). */
+function errorText(error) {
+    if (!(error instanceof Error))
+        return String(error);
+    if (error.message)
+        return error.message;
+    const status = error.status;
+    return `${error.name || 'Error'} with an empty message${status ? ` (HTTP ${status})` : ''}`;
+}
 async function deploy(core, client, templates, manifest, options) {
     if (options.secretValue)
         core.setSecret(options.secretValue);
@@ -36552,11 +36561,15 @@ async function deploy(core, client, templates, manifest, options) {
         const defaultBranch = infoByName.get(config.name)?.defaultBranch ?? 'main';
         let result = { repo: config.name, plan: { add: [], update: [], remove: [], conflicts: [] }, secret: 'unknown', secretSet: false, mode: 'in-sync' };
         try {
-            const empty = await client.isEmpty(config.name);
-            const existing = empty ? new Map() : await client.readCallers(config.name, defaultBranch);
+            // The reads change nothing, so any failure is retried: an unexplained blip (one dry run failed on a
+            // read with an empty error message) must not fail the run. Writes below are never retried blindly.
+            const { empty, existing, secret } = await withRetry(async () => {
+                const isEmpty = await client.isEmpty(config.name);
+                const files = isEmpty ? new Map() : await client.readCallers(config.name, defaultBranch);
+                return { empty: isEmpty, existing: files, secret: await client.secretStatus(config.name, SECRET_NAME) };
+            }, { attempts: 3, delayMs: 2000, retryOn: /[\s\S]*/, sleep: options.sleep });
             const desired = desiredFiles(templates, config);
             const plan = planRepo(desired, existing);
-            const secret = await client.secretStatus(config.name, SECRET_NAME);
             result = { ...result, plan, secret };
             const needsSecret = config.manageSecret && Boolean(options.secretValue) && (secret === 'missing' || (options.rotateSecret && secret !== 'unknown'));
             const needsFiles = !isEmptyPlan(plan);
@@ -36587,7 +36600,7 @@ async function deploy(core, client, templates, manifest, options) {
         }
         catch (error) {
             result.mode = 'failed';
-            result.error = error instanceof Error ? error.message : String(error);
+            result.error = errorText(error);
             core.warning(`${config.name}: ${result.error}`);
         }
         results.push(result);
