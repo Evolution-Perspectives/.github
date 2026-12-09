@@ -17,7 +17,7 @@ The sweep SHALL run on a weekly schedule, on Friday early morning, before the te
 - **THEN** the run defaults to dry-run and applies no write unless dry-run is explicitly disabled
 
 ### Requirement: Single read of project state
-The sweep SHALL read all project items, with issue state, close reason, Status and blocking relationships, once per run, and MUST evaluate every stage against that snapshot updated in memory with the writes already applied.
+The sweep SHALL read all project items, with issue state, close reason, the Status issue field value (through the item's `ProjectV2ItemIssueFieldValue`) and blocking relationships, once per run, and MUST evaluate every stage against that snapshot updated in memory with the writes already applied.
 
 #### Scenario: Later stage sees earlier stage result
 - **WHEN** the close stage closes an issue that blocks other issues
@@ -26,6 +26,10 @@ The sweep SHALL read all project items, with issue state, close reason, Status a
 #### Scenario: Failed write does not cascade
 - **WHEN** a write fails for an item
 - **THEN** the item keeps its previous state in the snapshot and later stages do not plan work that depends on the write
+
+#### Scenario: Status read from the issue field
+- **WHEN** the project item carries a Status issue field value
+- **THEN** the snapshot holds that option name as the item's Status
 
 ### Requirement: Open issues follow a closing Status
 For an item whose Status is `🏆 Done` or `📤 Pending Release`, the sweep SHALL close an open issue as completed. For `❌ Canceled`, it SHALL close an open issue as not planned. The sweep MUST NOT reopen a closed issue, whatever its Status.
@@ -47,7 +51,7 @@ For an item whose Status is `🏆 Done` or `📤 Pending Release`, the sweep SHA
 - **THEN** no write occurs
 
 ### Requirement: Status follows close reason
-For a closed issue whose Status is empty or not a closing Status, the sweep SHALL set Status from the close reason: completed becomes `🏆 Done`, except `📤 Pending Release` from `🧪 In Review` and `📤 Pending Release` kept as is; not planned or duplicate becomes `❌ Canceled`.
+For a closed issue whose Status is empty or not a closing Status, the sweep SHALL set the Status issue field from the close reason with `setIssueFieldValue`: completed becomes `🏆 Done`, except `📤 Pending Release` from `🧪 In Review` and `📤 Pending Release` kept as is; not planned or duplicate becomes `❌ Canceled`.
 
 #### Scenario: Closed from In Review
 - **WHEN** an issue closed as completed has Status `🧪 In Review`
@@ -91,11 +95,15 @@ The sweep SHALL perform at most a configurable number of writes per run, default
 - **THEN** the remaining items are still processed and the run ends failed
 
 ### Requirement: Idempotent and resolved live
-Running the sweep twice in a row MUST produce no writes on the second run. Status options MUST be resolved by name from the live project, not from option IDs stored in the repository.
+Running the sweep twice in a row MUST produce no writes on the second run. The Status field and its options MUST be resolved by name from the live organization, not from IDs stored in the repository, and a missing option MUST fail the run before any write.
 
 #### Scenario: Second run is a no-op
 - **WHEN** a run completes with all writes applied
 - **THEN** an immediate second run plans zero writes
+
+#### Scenario: Status option missing
+- **WHEN** the Status issue field has no option the sweep needs
+- **THEN** the run fails before any write
 
 ### Requirement: Run summary
 Every run SHALL publish a summary listing, per stage, the applied writes, planned writes in dry-run, failures with their error, skipped items with reason, and mismatches needing a human.
@@ -103,3 +111,21 @@ Every run SHALL publish a summary listing, per stage, the applied writes, planne
 #### Scenario: Dry-run summary
 - **WHEN** a dry-run finishes
 - **THEN** the summary lists each planned write and states that nothing was written
+
+### Requirement: Prio fill stage
+The sweep SHALL include a stage that gives an open sub-issue with an empty Prio the Prio of its parent, top-down through the subtree over the in-memory snapshot, so a sub-issue attached to a parent after it was created is covered. It MUST skip recently edited items, MUST leave closed issues untouched, MUST take nothing from a closed parent, and MUST count its writes against the per-run write cap. It does nothing when the organization has no `Prio` issue field.
+
+#### Scenario: Sub-issue attached late
+- **WHEN** an issue with no Prio was attached to a `🌿 Planifié` parent after it was created
+- **THEN** the next sweep sets its Prio to `🌿 Planifié`, and the same for its empty sub-issues
+
+#### Scenario: Reconciled tree
+- **WHEN** no open sub-issue has an empty Prio
+- **THEN** the stage plans no write
+
+### Requirement: A Prio set by a person is reported, not changed
+The Prio stage MUST NOT change a Prio that is set. When a set Prio differs from what the reconciliation table of `prio-propagation` would give under its parent, the sweep SHALL list the issue in the run summary.
+
+#### Scenario: Urgent under Planifié
+- **WHEN** a sub-issue is `🔥Urgent` under a `🌿 Planifié` parent
+- **THEN** it is left as set and appears in the run summary
