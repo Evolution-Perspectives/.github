@@ -191,7 +191,14 @@ export const ISSUE_STATUS_QUERY = `
 
 /** Reads an issue with its state, close date, current Status and the live Status field; null when the node is not an issue. */
 export async function readIssueStatus(graphql: GraphQL, issueNodeId: string): Promise<IssueStatus | null> {
-  const node = (await graphql<IssueStatusResult>(ISSUE_STATUS_QUERY, { id: issueNodeId }))?.node
+  let node: IssueStatusResult['node']
+  try {
+    node = (await graphql<IssueStatusResult>(ISSUE_STATUS_QUERY, { id: issueNodeId }))?.node
+  } catch (error) {
+    // An event can outlive its issue (deleted right after a Status change): nothing to do, not a failure.
+    if (error instanceof Error && /could not resolve to a node/i.test(error.message)) return null
+    throw error
+  }
   if (!node || node.__typename !== 'Issue' || !node.id || !node.repository) return null
   return {
     id: node.id,

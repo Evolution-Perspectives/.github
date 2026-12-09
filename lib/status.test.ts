@@ -123,3 +123,10 @@ test('the stateful world applies close and reopen and stamps the close date', as
   assert.deepEqual([world.issue.state, world.issue.closedAt], ['OPEN', null])
   assert.deepEqual(world.writes, ['close:COMPLETED', 'reopen'])
 })
+
+test('an issue deleted after its event is not an error: readIssueStatus returns null, other failures are thrown', async () => {
+  const gone = fakes(() => { throw new Error("Could not resolve to a node with the global id of 'I_gone'.") })
+  assert.equal(await readIssueStatus(gone.graphql, 'I_gone'), null)
+  const boom = fakes(() => { throw new Error('502 Bad Gateway') })
+  await assert.rejects(readIssueStatus(boom.graphql, 'I_x'), /502/)
+})
