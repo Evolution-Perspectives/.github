@@ -1,6 +1,6 @@
 # close-status-sync
 
-Sets the project Status from the way an issue was closed: completed goes to Done (or Pending Release when it was In Review), not planned and duplicate go to Canceled.
+Sets the Status issue field from the way an issue was closed: completed goes to Done (or Pending Release when it was In Review), not planned and duplicate go to Canceled.
 
 - **Called by:** `.github/workflows/engine-sync-status-on-close.yml` (reusable engine). Trigger: `.github/workflows/org-issue-closed-sync-status.yml`.
 - **Source:** TypeScript in `src/` (`index.ts` reads the inputs, `sync.ts` holds the logic), bundled to the committed `dist/index.js` and run on `node24` (`npm run build`; CI checks the bundle is current).
@@ -9,8 +9,9 @@ Sets the project Status from the way an issue was closed: completed goes to Done
 
 ## Behavior
 
+- Status is an organization issue field: it is read from the issue and written with `setIssueFieldValue`; the issue does not need to be on the project (`project_id` is kept only so existing callers still validate).
 - Never overwrites Pending Release.
-- Field and option IDs are resolved live by name; a missing option fails before any write.
+- Field and option IDs are resolved live by name; a missing field or option fails before any write.
 
 ## Inputs
 

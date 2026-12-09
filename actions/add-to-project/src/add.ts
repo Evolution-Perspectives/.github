@@ -1,6 +1,7 @@
-// Adds an issue to the org project and optionally sets its Status.
+// Adds an issue to the org project and optionally sets its Status (an organization issue field).
 import type { Deps } from '../../../lib/types.ts'
 import { PRIO_FIELD, reconcile } from '../../../lib/prio.ts'
+import { pickStatusField, requireOptions, statusOf, writeStatus } from '../../../lib/status.ts'
 import { isMissing, isNodeId } from '../../../lib/validate.ts'
 
 export interface Inputs {
@@ -11,10 +12,6 @@ export interface Inputs {
   dryRun: boolean
   debug: boolean
   statusName: string
-}
-
-interface StatusFieldResult {
-  node?: { field?: { id?: string; options?: { id: string; name: string }[] } | null } | null
 }
 
 interface PrioValues {
@@ -33,10 +30,6 @@ interface IssueResult {
     parent?: { issueFieldValues?: PrioValues } | null
     projectItems?: { nodes?: { project?: { id?: string } | null }[] }
   } | null
-}
-
-interface AddResult {
-  addProjectV2ItemById: { item: { id: string } }
 }
 
 const ISSUE_QUERY = `
@@ -104,43 +97,10 @@ const ADD_MUTATION = `
   }
 `
 
-const SET_STATUS_MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId,
-      itemId: $itemId,
-      fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) {
-      projectV2Item {
-        id
-      }
-    }
-  }
-`
-
 const SET_PRIO_MUTATION = `
   mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
     setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
       issue { id }
-    }
-  }
-`
-
-const STATUS_FIELD_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        field(name: "Status") {
-          ... on ProjectV2SingleSelectField {
-            id
-            options {
-              id
-              name
-            }
-          }
-        }
-      }
     }
   }
 `
@@ -161,21 +121,6 @@ export async function addToProject({ graphql, core }: Deps, inputs: Inputs): Pro
     return
   }
 
-  // Resolve the Status field and option live, by name: no option IDs are stored here.
-  let statusFieldId = ''
-  let statusOptionId = ''
-  if (statusName) {
-    const meta = await graphql<StatusFieldResult>(STATUS_FIELD_QUERY, { projectId })
-    const field = meta?.node?.field
-    const option = (field?.options ?? []).find((o) => o.name === statusName)
-    if (!field?.id || !option) {
-      core.setFailed(`Status option "${statusName}" not found in project ${projectId}.`)
-      return
-    }
-    statusFieldId = field.id
-    statusOptionId = option.id
-  }
-
   const res = await graphql<IssueResult>(ISSUE_QUERY, { id: issueNodeId })
   const issue = res?.node
   if (!issue) {
@@ -184,6 +129,17 @@ export async function addToProject({ graphql, core }: Deps, inputs: Inputs): Pro
   }
 
   const issueRef = `${issue.repository.nameWithOwner}#${issue.number}`
+
+  // Resolve the Status field and option live, by name, before anything is written: no ID is stored here.
+  let statusField = null
+  if (statusName) {
+    try {
+      statusField = requireOptions(pickStatusField(issue.repository.owner?.issueFields), [statusName], `the organization of ${issueRef}`)
+    } catch (error) {
+      core.setFailed(error instanceof Error ? error.message : String(error))
+      return
+    }
+  }
   const alreadyPresent = (issue.projectItems?.nodes ?? []).some((item) => item.project?.id === projectId)
 
   if (debug) {
@@ -207,15 +163,11 @@ export async function addToProject({ graphql, core }: Deps, inputs: Inputs): Pro
   } else if (dryRun) {
     status = 'dry-run'
   } else {
-    const addRes = await graphql<AddResult>(ADD_MUTATION, { projectId, contentId: issueNodeId })
+    await graphql(ADD_MUTATION, { projectId, contentId: issueNodeId })
     status = 'added'
-    if (statusFieldId && statusOptionId) {
-      await graphql(SET_STATUS_MUTATION, {
-        projectId,
-        itemId: addRes.addProjectV2ItemById.item.id,
-        fieldId: statusFieldId,
-        optionId: statusOptionId
-      })
+    // A Status the issue already has is kept: the field belongs to the issue, not to the project item.
+    if (statusField && statusName && !statusOf(issue.issueFieldValues)) {
+      await writeStatus(graphql, issueNodeId, statusField, statusName)
     }
   }
   if (inheritsPrio && inherited.kind === 'set' && !dryRun && status === 'added' && prioField?.id && prioOption) {

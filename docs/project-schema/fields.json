@@ -133,5 +133,11 @@
     "id": "PVTSSF_lADOCIcusc4BOGrDzhsBED4",
     "dataType": "SINGLE_SELECT",
     "optionsFile": "options/prio.json"
+  },
+  {
+    "name": "Statut",
+    "id": "PVTSSF_lADOCIcusc4BOGrDzhtQniI",
+    "dataType": "SINGLE_SELECT",
+    "optionsFile": "options/statut.json"
   }
 ]

@@ -8,8 +8,8 @@ Goal: Clarify how closing a GitHub issue relates to the Project Status field.
 
 Plain rule:
 
-- Closing an issue (via UI, `gh issue close`, commit keyword, PR merge, or API) automatically sets the Project Status field, based on `state_reason`.
-- Setting the Project Status field to `🏆 Done`, `📤 Pending Release` or `❌ Canceled` automatically closes the linked issue, and moving a closed issue's Status to any other option automatically reopens it.
+- Closing an issue (via UI, `gh issue close`, commit keyword, PR merge, or API) automatically sets the Status, based on `state_reason`.
+- Setting the Status (issue field `Statut`) to `🏆 Done`, `📤 Pending Release` or `❌ Canceled` automatically closes the linked issue, and moving a closed issue's Status to any other option automatically reopens it.
 - `📤 Pending Release` means the team's work is finished (reviewed, on staging) and only the release is left. The issue is closed so progress and burn-up count it; `🏆 Done` then means released.
 - `📡 Pending Deploy` is an open state: the issue stays open (a closed issue moved there is reopened).
 - Both directions are idempotent reconciles: no write happens if the issue/Status are already in the target state, so the two directions do not loop off each other.
@@ -19,15 +19,14 @@ How it works:
 1. `org-issue-closed-sync-status.yml` fires on `issues: closed` for every close and reads `state_reason`:
    - `completed` → Status `🏆 Done`, except: closed while in `🧪 In Review` → Status `📤 Pending Release`; already in `📤 Pending Release` → Status kept
    - `not_planned` or `duplicate` → Status `❌ Canceled`
-2. `hook-project-item-updated-sync-close-state.yml` fires on the org-level `projects-v2-item-updated` relay whenever a Project item's fields change, and reconciles the linked issue's close state against the current Status:
+2. `org-issue-field-changed-sync-close-state.yml` fires on `issues: field_added` and `field_removed` of the organization issue field `Statut` (the field that holds the Status; GitHub reserves the name `Status` for the project's built-in field) whenever a person or an automation moves the Status of an issue, in the issue's own repository, and reconciles the issue's close state against its current Status:
    - Status `🏆 Done` → issue closed as `completed`
    - Status `📤 Pending Release` → issue closed as `completed` (an already closed issue is left alone, whatever its close reason)
-   - Status `❌ Canceled` → issue closed as `not_planned`
-   - Any other Status, while the linked issue is closed → issue reopened
-   - Project items with no linked issue (drafts, PRs) are skipped
+   - Status `❌ Canceled` → issue closed as `not_planned` (an issue closed as a duplicate is left alone)
+   - Any other Status, while the issue is closed → issue reopened, unless it was closed less than two minutes ago (the close caller is about to align its Status) or its Status is empty (an empty Status never closes or reopens)
 3. `org-issue-closed-remove-blocking.yml` still fires independently on `issues: closed` and removes all blocking relationships of the closed issue, in both directions: the issues it was blocking are unblocked, and its own "blocked by" links are dropped.
 
-Project Status field options (single-select):
+Status options (the single-select issue field `Statut`, shown in the project as `Statut`):
 
 - `📦 Backlog`
 - `💎 Ready`

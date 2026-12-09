@@ -2,28 +2,36 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fakes } from '../../../lib/testing.ts'
+import { STATUS, STATUS_ORDER } from '../../../lib/status.ts'
 import { addToProject, type Inputs } from './add.ts'
 
 const PROJECT = 'PVT_kwDOtest'
-const FIELD = { id: 'PVTSSF_status', options: [{ id: 'opt-backlog', name: '📦 Backlog' }, { id: 'opt-ready', name: '💎 Ready' }] }
+const statusField = (names: readonly string[] = STATUS_ORDER) => ({
+  id: 'IFSS_status',
+  name: 'Statut',
+  options: names.map((name) => ({ id: `opt-${name}`, name }))
+})
 
 interface Scenario {
   inputs?: Partial<Inputs>
   inProject?: boolean
-  field?: typeof FIELD | null
+  /** Fields of the organization; null leaves the Status field out. */
+  fields?: unknown[]
+  /** The Status the issue already has. */
+  status?: string
   issue?: unknown
 }
 
-async function run({ inputs = {}, inProject = false, field = FIELD, issue }: Scenario) {
+async function run({ inputs = {}, inProject = false, fields = [statusField()], status, issue }: Scenario) {
   const f = fakes(
-    (query) => {
-      if (/field\(name: "Status"\)/.test(query)) return { node: { field } }
+    () => {
       if (issue !== undefined) return { node: issue }
       return {
         node: {
           id: 'I_1',
           number: 5,
-          repository: { nameWithOwner: 'org/app' },
+          repository: { nameWithOwner: 'org/app', owner: { issueFields: { nodes: fields } } },
+          issueFieldValues: { nodes: status ? [{ name: status, field: { name: 'Statut' } }] : [] },
           projectItems: { nodes: inProject ? [{ project: { id: PROJECT } }] : [] }
         }
       }
@@ -43,13 +51,19 @@ async function run({ inputs = {}, inProject = false, field = FIELD, issue }: Sce
   return { mutations: f.mutations, logs: f.logs }
 }
 
-test('adds the issue and sets the Status resolved by name', async () => {
-  const { mutations } = await run({ inputs: { statusName: '📦 Backlog' } })
+test('adds the issue and sets the Status issue field, resolved by name', async () => {
+  const { mutations } = await run({ inputs: { statusName: STATUS.backlog } })
   assert.equal(mutations.length, 2)
   assert.match(mutations[0]!.query, /addProjectV2ItemById/)
-  assert.equal(mutations[1]!.vars.fieldId, 'PVTSSF_status')
-  assert.equal(mutations[1]!.vars.optionId, 'opt-backlog')
-  assert.equal(mutations[1]!.vars.itemId, 'PVTI_new')
+  assert.match(mutations[1]!.query, /setIssueFieldValue/)
+  assert.doesNotMatch(mutations[1]!.query, /updateProjectV2ItemFieldValue/)
+  assert.deepEqual([mutations[1]!.vars.issueId, mutations[1]!.vars.fieldId, mutations[1]!.vars.optionId], ['I_1', 'IFSS_status', `opt-${STATUS.backlog}`])
+})
+
+test('the field and option IDs come from the live organization', async () => {
+  const live = { id: 'IFSS_other', name: 'Statut', options: [{ id: 'renumbered', name: STATUS.backlog }] }
+  const { mutations } = await run({ inputs: { statusName: STATUS.backlog }, fields: [live] })
+  assert.deepEqual([mutations[1]!.vars.fieldId, mutations[1]!.vars.optionId], ['IFSS_other', 'renumbered'])
 })
 
 test('no status name means the issue is added with no Status write', async () => {
@@ -57,20 +71,32 @@ test('no status name means the issue is added with no Status write', async () =>
   assert.equal(mutations.length, 1)
 })
 
-test('an unknown Status name fails before the issue is added', async () => {
-  const { mutations, logs } = await run({ inputs: { statusName: 'Nope' } })
-  assert.equal(mutations.length, 0)
-  assert.equal(logs.failed.length, 1)
+test('a Status the issue already has is kept', async () => {
+  const { mutations } = await run({ inputs: { statusName: STATUS.backlog }, status: STATUS.inProgress })
+  assert.equal(mutations.length, 1)
+  assert.match(mutations[0]!.query, /addProjectV2ItemById/)
+})
+
+test('an unknown Status name, a missing option or no Status field fails before the issue is added', async () => {
+  for (const [name, fields] of [
+    ['Nope', [statusField()]],
+    [STATUS.backlog, [statusField(STATUS_ORDER.filter((s) => s !== STATUS.backlog))]],
+    [STATUS.backlog, []]
+  ] as const) {
+    const { mutations, logs } = await run({ inputs: { statusName: name }, fields: [...fields] })
+    assert.equal(mutations.length, 0, name)
+    assert.equal(logs.failed.length, 1, name)
+  }
 })
 
 test('an issue already in the project is left alone', async () => {
-  const { mutations, logs } = await run({ inputs: { statusName: '📦 Backlog' }, inProject: true })
+  const { mutations, logs } = await run({ inputs: { statusName: STATUS.backlog }, inProject: true })
   assert.equal(mutations.length, 0)
   assert.ok(logs.summary.includes('Status: already-present'))
 })
 
 test('dry-run writes nothing', async () => {
-  const { mutations, logs } = await run({ inputs: { statusName: '📦 Backlog', dryRun: true } })
+  const { mutations, logs } = await run({ inputs: { statusName: STATUS.backlog, dryRun: true } })
   assert.equal(mutations.length, 0)
   assert.ok(logs.summary.includes('Status: dry-run'))
 })

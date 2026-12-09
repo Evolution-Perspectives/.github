@@ -1,5 +1,5 @@
 name: Close to Status sync
-description: Set the project Status from the way an issue was closed.
+description: Set the Status issue field from the way an issue was closed.
 inputs:
   issue_node_id:
     description: Node ID of the issue that was just closed.
@@ -12,8 +12,9 @@ inputs:
     required: false
     default: unknown
   project_id:
-    description: Projects v2 node ID considered as source of truth.
-    required: true
+    description: Projects v2 node ID. Kept for the callers that pass it; Status is an issue field, so it no longer scopes the action.
+    required: false
+    default: ""
   dry_run:
     description: If true, validate and summarize without writing the Status field.
     required: false

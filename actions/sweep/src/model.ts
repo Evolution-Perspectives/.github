@@ -34,6 +34,7 @@ export interface Item {
   issue: Issue
 }
 
+/** The Status issue field of the organization (not a project field): written with setIssueFieldValue. */
 export interface StatusField {
   id: string
   options: Record<string, string> // option name -> option id, resolved live
@@ -56,7 +57,7 @@ export interface Snapshot {
 
 export type Write =
   | { type: 'close'; issueId: string; ref: string; reason: 'COMPLETED' | 'NOT_PLANNED'; status: string }
-  | { type: 'status'; itemId: string; ref: string; from: string | null; optionName: string; optionId: string }
+  | { type: 'status'; itemId: string; issueId: string; ref: string; from: string | null; optionName: string; optionId: string }
   | { type: 'unblock'; issueId: string; blockingIssueId: string; ref: string; blockerRef: string }
   | { type: 'endDate'; itemId: string; ref: string; from: string | null; to: string }
   | { type: 'prio'; issueId: string; ref: string; parentRef: string; to: string; optionId: string }

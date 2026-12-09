@@ -36478,6 +36478,80 @@ function parseConfig(raw) {
     };
 }
 
+/** GitHub reserves the issue field name "Status" (it is taken by the project's built-in field), so the organization issue field is "Statut". */
+const STATUS_FIELD = 'Statut';
+/** The nine options of the Status field. IDs are resolved live from the organization. */
+const STATUS = {
+    backlog: '📦 Backlog',
+    ready: '💎 Ready',
+    inProgress: '🌱 In Progress',
+    paused: '⏳ Paused',
+    pendingDeploy: '📡 Pending Deploy',
+    inReview: '🧪 In Review',
+    pendingRelease: '📤 Pending Release',
+    done: '🏆 Done',
+    canceled: '❌ Canceled'
+};
+/** The close reason a closing Status gives: Done and Pending Release are completed, Canceled is not planned. */
+function closeReasonFor(status) {
+    if (status === STATUS.done || status === STATUS.pendingRelease)
+        return 'COMPLETED';
+    if (status === STATUS.canceled)
+        return 'NOT_PLANNED';
+    return null;
+}
+/** The GraphQL selection that lists the organization issue fields (used under an `owner` node). */
+const ISSUE_FIELDS_SELECTION = `
+  ... on Organization {
+    issueFields(first: 50) {
+      nodes {
+        ... on IssueFieldSingleSelect {
+          id
+          name
+          options { id name }
+        }
+      }
+    }
+  }
+`;
+/** The Status field among the organization issue fields, or null when the organization has none. */
+function pickStatusField(fields) {
+    const field = fields?.nodes?.find((f) => f.name === STATUS_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
+const PROJECT_STATUS_FIELD_QUERY = `
+  query($projectId: ID!) {
+    node(id: $projectId) {
+      ... on ProjectV2 {
+        owner {
+          ${ISSUE_FIELDS_SELECTION}
+        }
+      }
+    }
+  }
+`;
+/** The Status issue field of the organization that owns the project, or null when it does not exist. */
+async function readStatusFieldOfProject(graphql, projectId) {
+    const res = await graphql(PROJECT_STATUS_FIELD_QUERY, { projectId });
+    return pickStatusField(res?.node?.owner?.issueFields);
+}
+const SET_STATUS_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
+    }
+  }
+`;
+/** Writes the Status of an issue; the option is resolved by name from the field the caller already read. */
+async function writeStatus(graphql, issueId, field, name) {
+    const optionId = field.options[name];
+    if (!optionId)
+        throw new Error(`Status option "${name}" not found.`);
+    await graphql(SET_STATUS_MUTATION, { issueId, fieldId: field.id, optionId });
+}
+
 // The Prio rules shared by the actions: option names in urgency order and the reconciliation table
 // that brings a child's Prio in line with its parent's. Option and field IDs are resolved live by name.
 const PRIO_FIELD = 'Prio';
@@ -36522,13 +36596,6 @@ function reconcile(parent, child) {
 }
 
 // The four stages as pure planners over a snapshot, and the in-memory application of a write.
-// Status option names. IDs are always resolved live from the project, never stored.
-const STATUS = {
-    done: '🏆 Done',
-    canceled: '❌ Canceled',
-    pendingRelease: '📤 Pending Release',
-    inReview: '🧪 In Review'
-};
 // Issue type of the issues whose End date the sweep derives. Resolved by name, like Status options.
 const PROJECT_TYPE = 'Projet';
 const CLOSING_STATUSES = [STATUS.done, STATUS.pendingRelease, STATUS.canceled];
@@ -36550,11 +36617,7 @@ function planClose(snapshot, ctx) {
         const { issue } = item;
         if (issue.state !== 'OPEN')
             continue;
-        let reason = null;
-        if (item.status === STATUS.done || item.status === STATUS.pendingRelease)
-            reason = 'COMPLETED';
-        else if (item.status === STATUS.canceled)
-            reason = 'NOT_PLANNED';
+        const reason = closeReasonFor(item.status);
         if (!reason || !item.status)
             continue;
         if (isRecent(item, ctx)) {
@@ -36597,6 +36660,7 @@ function planStatus(snapshot, ctx) {
         plan.writes.push({
             type: 'status',
             itemId: item.id,
+            issueId: issue.id,
             ref: issue.ref,
             from: item.status,
             optionName: target,
@@ -36823,14 +36887,6 @@ const CLOSE_MUTATION = `
     closeIssue(input: { issueId: $issueId, stateReason: $reason }) { clientMutationId }
   }
 `;
-const STATUS_MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) { projectV2Item { id } }
-  }
-`;
 const UNBLOCK_MUTATION = `
   mutation($issueId: ID!, $blockingIssueId: ID!) {
     removeBlockedBy(input: { issueId: $issueId, blockingIssueId: $blockingIssueId }) { clientMutationId }
@@ -36857,12 +36913,8 @@ async function executeWrite(graphql, snapshot, write) {
             await graphql(CLOSE_MUTATION, { issueId: write.issueId, reason: write.reason });
             return;
         case 'status':
-            await graphql(STATUS_MUTATION, {
-                projectId: snapshot.projectId,
-                itemId: write.itemId,
-                fieldId: snapshot.statusField.id,
-                optionId: write.optionId
-            });
+            // Status is an organization issue field: written on the issue, resolved live by name.
+            await writeStatus(graphql, write.issueId, snapshot.statusField, write.optionName);
             return;
         case 'unblock':
             await graphql(UNBLOCK_MUTATION, { issueId: write.issueId, blockingIssueId: write.blockingIssueId });
@@ -36899,8 +36951,9 @@ async function runStages(graphql, snapshot, config, clock, log, warn) {
         for (const write of result.writes) {
             if (lastPause > 0)
                 await clock.sleep(lastPause);
-            // A close fires `issues: closed` workflows (the managed callers) in the issue's repository: space those out.
-            lastPause = write.type === 'close' ? config.closePauseMs : config.pauseMs;
+            // A close fires `issues: closed` and a Status write fires `issues: field_added` (the managed callers) in the
+            // issue's repository: space those out.
+            lastPause = write.type === 'close' || write.type === 'status' ? config.closePauseMs : config.pauseMs;
             try {
                 await executeWrite(graphql, snapshot, write);
                 applyWrite(snapshot, write);
@@ -36919,20 +36972,6 @@ async function runStages(graphql, snapshot, config, clock, log, warn) {
     return { stages, applied, failed };
 }
 
-const STATUS_FIELD_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        field(name: "Status") {
-          ... on ProjectV2SingleSelectField {
-            id
-            options { id name }
-          }
-        }
-      }
-    }
-  }
-`;
 const END_DATE_FIELD_QUERY = `
   query($projectId: ID!) {
     node(id: $projectId) {
@@ -36970,8 +37009,8 @@ const ITEMS_QUERY = `
           nodes {
             id
             updatedAt
-            fieldValueByName(name: "Status") {
-              ... on ProjectV2ItemFieldSingleSelectValue { name }
+            status: fieldValueByName(name: "Statut") {
+              ... on ProjectV2ItemIssueFieldValue { issueFieldValue { ... on IssueFieldSingleSelectValue { name } } }
             }
             sprint: fieldValueByName(name: "Sprint") {
               ... on ProjectV2ItemFieldIterationValue { startDate duration }
@@ -37013,15 +37052,12 @@ const ITEMS_QUERY = `
     }
   }
 `;
+/** The Status issue field of the organization that owns the project; the run fails when it does not exist. */
 async function readStatusField(graphql, projectId) {
-    const res = await graphql(STATUS_FIELD_QUERY, { projectId });
-    const field = res?.node?.field;
-    if (!field?.id)
-        throw new Error(`Status field not found in project ${projectId}.`);
-    const options = {};
-    for (const option of field.options ?? [])
-        options[option.name] = option.id;
-    return { id: field.id, options };
+    const field = await readStatusFieldOfProject(graphql, projectId);
+    if (!field)
+        throw new Error(`Issue field "Statut" not found for the organization that owns project ${projectId}.`);
+    return field;
 }
 /** The End date field must exist and be a date field, or the end date stage could not write. */
 async function readEndDateField(graphql, projectId) {
@@ -37075,7 +37111,7 @@ async function readSnapshot(graphql, projectId) {
             if (c.blockedBy?.pageInfo?.hasNextPage)
                 truncated.push(issue.ref);
             const sprint = node.sprint?.startDate && node.sprint.duration ? { startDate: node.sprint.startDate, duration: node.sprint.duration } : null;
-            items.push({ id: node.id, updatedAt: node.updatedAt, status: node.fieldValueByName?.name ?? null, sprint, endDate: node.endDate?.date ?? null, prio: node.prio?.issueFieldValue?.name ?? null, issue });
+            items.push({ id: node.id, updatedAt: node.updatedAt, status: node.status?.issueFieldValue?.name ?? null, sprint, endDate: node.endDate?.date ?? null, prio: node.prio?.issueFieldValue?.name ?? null, issue });
         }
         if (!page.pageInfo?.hasNextPage)
             break;

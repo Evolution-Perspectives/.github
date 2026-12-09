@@ -1,0 +1,32 @@
+# MANAGED by Evolution-Perspectives/.github (.github/managed-workflows). Do not edit here: the next deploy overwrites this file.
+name: Org / Issue field changed → sync close state from Status
+
+# Event-driven only: no manual trigger and no inputs, because this file runs with the org token.
+# The event fires for every issue field of the organization; the job only runs for Statut, so the other
+# fields never reach a runner (the action also ignores them, in case the payload shape ever changes).
+# Statut (the organization issue field that holds the Status; GitHub reserves the name "Status") is what makes a Status move a live event in the issue's repository.
+on:
+  issues:
+    types:
+      - field_added
+      - field_removed
+
+# One issue is handled by one run at a time and in order. `queue: max` keeps every event instead of
+# replacing the pending one, so nothing is lost when many things happen at once. The group is shared with the
+# other callers of the issue, so a close and a Status move of the same issue never run at the same time.
+concurrency:
+  group: org-issue-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  sync-close-state:
+    if: github.event.issue_field.name == 'Statut'
+    uses: Evolution-Perspectives/.github/.github/workflows/engine-sync-close-state.yml@__REF__
+    with:
+      runner: __RUNNER__
+      issue_node_id: ${{ github.event.issue.node_id }}
+      field_name: ${{ github.event.issue_field.name }}
+      source_repository: ${{ github.repository }}
+    secrets:
+      automation_pat: ${{ secrets.EP_AUTOMATION_PAT }}

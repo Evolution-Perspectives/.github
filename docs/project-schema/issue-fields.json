@@ -37,5 +37,68 @@
         "description": "Amélioration bonus, à faire à l'occasion"
       }
     ]
+  },
+  {
+    "name": "Statut",
+    "type": "IssueFieldSingleSelect",
+    "dataType": "SINGLE_SELECT",
+    "description": "Statut de l'issue dans le cycle de travail",
+    "visibility": "ORG_ONLY",
+    "options": [
+      {
+        "name": "📦 Backlog",
+        "id": "IFSSO_kgDOBVX43A",
+        "color": "GRAY",
+        "description": "Sujet identifié, non lancé"
+      },
+      {
+        "name": "💎 Ready",
+        "id": "IFSSO_kgDOBVX43Q",
+        "color": "BLUE",
+        "description": "Planifié, prêt à démarrer"
+      },
+      {
+        "name": "🌱 In Progress",
+        "id": "IFSSO_kgDOBVX43g",
+        "color": "GREEN",
+        "description": "Travail en cours, avance activement"
+      },
+      {
+        "name": "⏳ Paused",
+        "id": "IFSSO_kgDOBVX43w",
+        "color": "ORANGE",
+        "description": "Travail interrompu temporairement, en attente"
+      },
+      {
+        "name": "📡 Pending Deploy",
+        "id": "IFSSO_kgDOBVX44A",
+        "color": "BLUE",
+        "description": "Développement terminé, déploiement en attente"
+      },
+      {
+        "name": "🧪 In Review",
+        "id": "IFSSO_kgDOBVX44Q",
+        "color": "PURPLE",
+        "description": "Contrôle qualité en cours"
+      },
+      {
+        "name": "📤 Pending Release",
+        "id": "IFSSO_kgDOBVX44g",
+        "color": "PINK",
+        "description": "Contrôle qualité validé, en attente de mise en production"
+      },
+      {
+        "name": "🏆 Done",
+        "id": "IFSSO_kgDOBVX44w",
+        "color": "YELLOW",
+        "description": "Livré, validé et clôturé"
+      },
+      {
+        "name": "❌ Canceled",
+        "id": "IFSSO_kgDOBVX45A",
+        "color": "RED",
+        "description": "Clôturé sans suite"
+      }
+    ]
   }
 ]

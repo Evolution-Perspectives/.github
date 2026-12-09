@@ -3,19 +3,25 @@ name: Engine / Sync close state from Status
 on:
   workflow_call:
     inputs:
-      project_id:
-        description: Projects v2 node ID considered as source of truth.
+      issue_node_id:
+        description: Node ID of the issue whose Status changed.
         required: true
         type: string
-      item_node_id:
-        description: Projects v2 item node ID whose Status field changed.
-        required: true
+      field_name:
+        description: Name of the issue field that changed, from the event. Any name other than "Statut" is ignored.
+        required: false
         type: string
+        default: ""
       source_repository:
         description: Repository where the source event originated.
         required: false
         type: string
         default: unknown
+      reopen_grace_seconds:
+        description: An issue closed less than this many seconds ago is not reopened. A string, like the other numeric inputs.
+        required: false
+        type: string
+        default: "120"
       dry_run:
         description: If true, validate and summarize without closing/reopening the issue.
         required: false
@@ -33,12 +39,12 @@ on:
         default: ubuntu-latest
     secrets:
       automation_pat:
-        description: PAT with repo and project write scope.
+        description: PAT with repo scope.
         required: true
 
 jobs:
   sync-close-state:
-    name: Close or reopen issue from Project Status
+    name: Close or reopen issue from Status
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
@@ -46,9 +52,10 @@ jobs:
     steps:
       - uses: Evolution-Perspectives/.github/actions/close-state-sync@main
         with:
-          project_id: ${{ inputs.project_id }}
-          item_node_id: ${{ inputs.item_node_id }}
+          issue_node_id: ${{ inputs.issue_node_id }}
+          field_name: ${{ inputs.field_name }}
           source_repository: ${{ inputs.source_repository }}
+          reopen_grace_seconds: ${{ inputs.reopen_grace_seconds }}
           dry_run: ${{ inputs.dry_run }}
           debug: ${{ inputs.debug }}
           token: ${{ secrets.automation_pat }}

@@ -1,67 +1,26 @@
-// Closes or reopens an issue from its project Status.
+// Closes or reopens an issue from its Status (an organization issue field).
+//
+// Runs on `issues: field_added` / `field_removed`. It decides from the Status and the state it reads at run
+// time, never from the event payload, and writes only when the issue is not already in the target state, so a
+// stale or duplicated event is harmless and the retriggered runs of its own writes find nothing to do.
 import type { Deps } from '../../../lib/types.ts'
-import { isNodeId, isSourceRepositoryValid } from '../../../lib/validate.ts'
+import { isMissing, isNodeId, isSourceRepositoryValid } from '../../../lib/validate.ts'
+import { STATUS, STATUS_FIELD, closeReasonFor, readIssueStatus, withinGrace } from '../../../lib/status.ts'
+
+export const DEFAULT_GRACE_SECONDS = 120
 
 export interface Inputs {
-  projectId: string
-  itemNodeId: string
+  issueNodeId: string
+  /** Name of the issue field that changed, from the event. Any name other than "Statut" is ignored; empty proceeds. */
+  fieldName: string
   sourceRepository: string
   dryRun: boolean
   debug: boolean
+  /** An issue closed less than this many seconds ago is not reopened. */
+  reopenGraceSeconds?: number
+  /** Clock override for tests (epoch milliseconds). */
+  now?: number
 }
-
-interface ItemResult {
-  node?: {
-    __typename?: string
-    id?: string
-    project?: { id?: string } | null
-    fieldValueByName?: { optionId?: string; name?: string } | null
-    content?: {
-      __typename?: string
-      id: string
-      number: number
-      state: string
-      stateReason?: string | null
-      repository: { nameWithOwner: string }
-    } | null
-  } | null
-}
-
-const DONE_STATUS = '🏆 Done'
-const CANCELED_STATUS = '❌ Canceled'
-const PENDING_RELEASE_STATUS = '📤 Pending Release'
-
-const QUERY = `
-  query($id: ID!) {
-    node(id: $id) {
-      __typename
-      ... on ProjectV2Item {
-        id
-        project {
-          id
-        }
-        fieldValueByName(name: "Status") {
-          ... on ProjectV2ItemFieldSingleSelectValue {
-            optionId
-            name
-          }
-        }
-        content {
-          __typename
-          ... on Issue {
-            id
-            number
-            state
-            stateReason
-            repository {
-              nameWithOwner
-            }
-          }
-        }
-      }
-    }
-  }
-`
 
 const CLOSE_MUTATION = `
   mutation($issueId: ID!, $reason: IssueClosedStateReason!) {
@@ -80,27 +39,31 @@ const REOPEN_MUTATION = `
 `
 
 export async function closeStateSync({ graphql, core }: Deps, inputs: Inputs): Promise<void> {
-  const { projectId, itemNodeId, sourceRepository, dryRun, debug } = inputs
+  const { issueNodeId, fieldName, sourceRepository, dryRun, debug } = inputs
+  const graceSeconds = inputs.reopenGraceSeconds ?? DEFAULT_GRACE_SECONDS
+  const now = inputs.now ?? Date.now()
 
-  if (!projectId || !itemNodeId || itemNodeId === 'null' || itemNodeId === 'undefined') {
-    core.setFailed('Missing required inputs: project_id and item_node_id are required.')
+  if (isMissing(issueNodeId)) {
+    core.setFailed('Missing required issue_node_id input.')
     return
   }
-  if (!isNodeId(projectId) || !isNodeId(itemNodeId)) {
-    core.setFailed('Malformed node ID in inputs (project_id or item_node_id does not match expected node ID shape).')
+  if (!isNodeId(issueNodeId)) {
+    core.setFailed('Malformed node ID in inputs (issue_node_id does not match expected node ID shape).')
     return
   }
   if (!isSourceRepositoryValid(sourceRepository)) {
     core.setFailed(`Malformed source_repository input: "${sourceRepository}".`)
     return
   }
+  if (!Number.isFinite(graceSeconds) || graceSeconds < 0) {
+    core.setFailed(`Invalid reopen_grace_seconds input: "${graceSeconds}".`)
+    return
+  }
 
   const writeSummary = (issueRef: string | null, result: string, statusName: string | null, extra: Record<string, string> = {}) => {
     const summary = core.summary
       .addHeading('Status → issue close/reopen sync')
-      .addRaw(`Item: ${itemNodeId}`)
-      .addEOL()
-      .addRaw(`Issue: ${issueRef ?? 'n/a'}`)
+      .addRaw(`Issue: ${issueRef ?? issueNodeId}`)
       .addEOL()
       .addRaw(`Status: ${statusName ?? '(none)'}`)
       .addEOL()
@@ -112,58 +75,46 @@ export async function closeStateSync({ graphql, core }: Deps, inputs: Inputs): P
     return summary.write()
   }
 
-  const res = await graphql<ItemResult>(QUERY, { id: itemNodeId })
-  const item = res?.node
-
-  if (!item || item.__typename !== 'ProjectV2Item') {
-    core.warning(`Node ${itemNodeId} is not a ProjectV2Item (${item?.__typename ?? 'missing'}); skipping.`)
-    await writeSummary(null, 'skipped-not-a-project-item', null)
+  // The event fires for every issue field of the organization; the name only skips the others early.
+  if (fieldName && fieldName !== STATUS_FIELD) {
+    core.info(`Field "${fieldName}" is not ${STATUS_FIELD}: nothing to do.`)
+    await writeSummary(null, 'skipped-other-field', null, { 'Field': fieldName })
     return
   }
 
-  if (item.project?.id !== projectId) {
-    core.warning(`Item ${itemNodeId} belongs to project ${item.project?.id}, not target ${projectId}; skipping.`)
-    await writeSummary(null, 'skipped-different-project', null)
+  const issue = await readIssueStatus(graphql, issueNodeId)
+  if (!issue) {
+    core.warning(`Node ${issueNodeId} is not an Issue; skipping.`)
+    await writeSummary(null, 'skipped-not-an-issue', null)
     return
   }
-
-  const statusName = item.fieldValueByName?.name ?? null
-  const content = item.content
+  const isClosed = issue.state === 'CLOSED'
+  const statusName = issue.status
 
   if (debug) {
-    core.info(`Item: ${itemNodeId}`)
+    core.info(`Issue: ${issue.ref} (${issue.state}, reason ${issue.stateReason ?? 'none'}, closed at ${issue.closedAt ?? 'n/a'})`)
     core.info(`Status: ${statusName ?? '(none)'}`)
-    core.info(`Content type: ${content?.__typename ?? 'none'}`)
   }
 
-  if (!content || content.__typename !== 'Issue') {
-    core.info(`Item ${itemNodeId} has no linked issue (${content?.__typename ?? 'draft'}); no close/reopen action.`)
-    await writeSummary(null, 'skipped-no-linked-issue', statusName)
+  // An empty Status (cleared, or field_removed) never closes or reopens: the close caller aligns it later.
+  if (!statusName) {
+    core.info(`${issue.ref} has no Status; nothing to do.`)
+    await writeSummary(issue.ref, 'skipped-empty-status', null, { 'Issue state': issue.state })
     return
   }
 
-  const issue = content
-  const issueRef = `${issue.repository.nameWithOwner}#${issue.number}`
-  const isClosed = issue.state === 'CLOSED'
-
-  // Pending Release means the team's work is finished (reviewed, on staging) and only the
-  // release is left, so the issue is closed as completed. An issue that is already closed,
-  // whatever the reason, is left alone.
-  let targetReason: 'COMPLETED' | 'NOT_PLANNED' | null = null
-  let acceptAnyCloseReason = false
-  if (statusName === DONE_STATUS) {
-    targetReason = 'COMPLETED'
-  } else if (statusName === CANCELED_STATUS) {
-    targetReason = 'NOT_PLANNED'
-  } else if (statusName === PENDING_RELEASE_STATUS) {
-    targetReason = 'COMPLETED'
-    acceptAnyCloseReason = true
-  }
+  // Pending Release means the team's work is finished (reviewed, on staging) and only the release is
+  // left, so the issue is closed as completed. An issue already closed, whatever the reason, is left alone.
+  const targetReason = closeReasonFor(statusName)
+  const acceptAnyCloseReason = statusName === STATUS.pendingRelease
 
   if (targetReason) {
-    if (isClosed && (acceptAnyCloseReason || issue.stateReason === targetReason)) {
-      core.info(`${issueRef} already closed as ${targetReason}; no write needed.`)
-      await writeSummary(issueRef, 'skipped-already-in-sync', statusName, {
+    // A duplicate is a not planned close with a pointer: it already matches Canceled, and re-closing it would
+    // overwrite the duplicate reason (the close caller sets Canceled for both).
+    const matches = issue.stateReason === targetReason || (targetReason === 'NOT_PLANNED' && issue.stateReason === 'DUPLICATE')
+    if (isClosed && (acceptAnyCloseReason || matches)) {
+      core.info(`${issue.ref} already closed as ${issue.stateReason}; no write needed.`)
+      await writeSummary(issue.ref, 'skipped-already-in-sync', statusName, {
         'Issue state': issue.state,
         'Issue close reason': issue.stateReason ?? '(none)'
       })
@@ -171,31 +122,39 @@ export async function closeStateSync({ graphql, core }: Deps, inputs: Inputs): P
     }
 
     if (dryRun) {
-      core.info(`[dry-run] Would close ${issueRef} with reason ${targetReason}.`)
-      await writeSummary(issueRef, 'dry-run-no-write', statusName, { 'Target close reason': targetReason })
+      core.info(`[dry-run] Would close ${issue.ref} with reason ${targetReason}.`)
+      await writeSummary(issue.ref, 'dry-run-no-write', statusName, { 'Target close reason': targetReason })
       return
     }
 
     await graphql(CLOSE_MUTATION, { issueId: issue.id, reason: targetReason })
-    core.info(`Closed ${issueRef} with reason ${targetReason}.`)
-    await writeSummary(issueRef, 'closed', statusName, { 'Close reason': targetReason })
+    core.info(`Closed ${issue.ref} with reason ${targetReason}.`)
+    await writeSummary(issue.ref, 'closed', statusName, { 'Close reason': targetReason })
     return
   }
 
-  // Any other Status (including Pending Deploy, which is always open): reopen if currently closed.
+  // Any other Status (Pending Deploy included, it is an open state): reopen if currently closed.
   if (!isClosed) {
-    core.info(`${issueRef} already open; no write needed.`)
-    await writeSummary(issueRef, 'skipped-already-open', statusName, { 'Issue state': issue.state })
+    core.info(`${issue.ref} already open; no write needed.`)
+    await writeSummary(issue.ref, 'skipped-already-open', statusName, { 'Issue state': issue.state })
+    return
+  }
+
+  // A just-closed issue still carries its old Status until the close caller aligns it: do not read that as a
+  // request to reopen.
+  if (withinGrace(issue.closedAt, now, graceSeconds)) {
+    core.info(`${issue.ref} was closed less than ${graceSeconds}s ago; not reopened (the close caller aligns the Status).`)
+    await writeSummary(issue.ref, 'skipped-within-grace', statusName, { 'Closed at': issue.closedAt ?? '(unknown)' })
     return
   }
 
   if (dryRun) {
-    core.info(`[dry-run] Would reopen ${issueRef}.`)
-    await writeSummary(issueRef, 'dry-run-no-write', statusName, { 'Target action': 'reopen' })
+    core.info(`[dry-run] Would reopen ${issue.ref}.`)
+    await writeSummary(issue.ref, 'dry-run-no-write', statusName, { 'Target action': 'reopen' })
     return
   }
 
   await graphql(REOPEN_MUTATION, { issueId: issue.id })
-  core.info(`Reopened ${issueRef}.`)
-  await writeSummary(issueRef, 'reopened', statusName)
+  core.info(`Reopened ${issue.ref}.`)
+  await writeSummary(issue.ref, 'reopened', statusName)
 }

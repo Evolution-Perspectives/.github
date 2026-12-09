@@ -1,6 +1,6 @@
 # Managed workflows
 
-The org's issue automations (add to project, close → Status, blocking cleanup, Prio propagation) are reusable workflows in this repository, but a repository only reacts to its own issue events, and the org has no webhook or relay. So every repository gets four thin caller workflows, `org-*.yml`, kept in sync from here by one deploy job, without touching the repositories' own CI, deploy and build workflows.
+The org's issue automations (add to project, close → Status, Status → close or reopen, blocking cleanup, Prio propagation) are reusable workflows in this repository, but a repository only reacts to its own issue events, and the org has no webhook or relay. So every repository gets five thin caller workflows, `org-*.yml`, kept in sync from here by one deploy job, without touching the repositories' own CI, deploy and build workflows.
 
 ## Pieces
 
@@ -48,6 +48,10 @@ All ten repositories now hold the three callers on their default branch and the 
 `org-issue-field-changed-propagate-prio.yml` reacts to `issues: field_added` and `field_removed` (organization issue fields), the only live trigger available for Prio. It was deployed with the same procedure to the ten repositories above (`corium`, created since, joined afterwards, see below), after `v1` was moved to include its engine; every sync pull request touched only that file, carried `[skip ci]` and triggered zero workflow runs.
 
 Unlike the other callers its event fires on every issue field change of the organization, not on one narrow event, so the caller's job is guarded with `if: github.event.issue_field.name == 'Prio'`: the other fields never reach a runner (the action also ignores them). Each Prio write made with the automation PAT retriggers it on the written issue, and those runs find nothing to change: the sweep backfill of 2026-11-30 produced 162 such runs in `hubspot-theme` alone, all green. The guard was added the same day after seeing that volume.
+
+## Fifth caller: Status to close or reopen (2026-12-10)
+
+`org-issue-field-changed-sync-close-state.yml` reacts to `issues: field_added` and `field_removed` like the Prio caller, guarded on `issue_field.name == 'Statut'`: Status is an organization issue field (named `Statut`, GitHub reserves `Status`), so a Status move on the board is a live event in the issue's repository. It replaces the project hook `hook-project-item-updated-sync-close-state.yml`, which waited for a relay that never existed and ran only twice, by hand. Same per-issue concurrency group as the other callers, so a close and a Status move of one issue run one after the other. Every Status write with the automation token retriggers it; the retriggered runs find nothing to change.
 
 ## `corium` joins (2026-11-30)
 

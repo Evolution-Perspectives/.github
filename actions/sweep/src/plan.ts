@@ -1,14 +1,10 @@
 // The four stages as pure planners over a snapshot, and the in-memory application of a write.
 import { reconcile } from '../../../lib/prio.ts'
+import { STATUS, closeReasonFor } from '../../../lib/status.ts'
 import type { Item, Plan, PlanContext, Snapshot, StagePlan, StageName, Write } from './model.ts'
 
-// Status option names. IDs are always resolved live from the project, never stored.
-export const STATUS = {
-  done: '🏆 Done',
-  canceled: '❌ Canceled',
-  pendingRelease: '📤 Pending Release',
-  inReview: '🧪 In Review'
-} as const
+// Status option names come from lib/status.ts. IDs are always resolved live from the organization, never stored.
+export { STATUS }
 
 // Issue type of the issues whose End date the sweep derives. Resolved by name, like Status options.
 export const PROJECT_TYPE = 'Projet'
@@ -34,9 +30,7 @@ export function planClose(snapshot: Snapshot, ctx: PlanContext): Plan {
   for (const item of snapshot.items) {
     const { issue } = item
     if (issue.state !== 'OPEN') continue
-    let reason: 'COMPLETED' | 'NOT_PLANNED' | null = null
-    if (item.status === STATUS.done || item.status === STATUS.pendingRelease) reason = 'COMPLETED'
-    else if (item.status === STATUS.canceled) reason = 'NOT_PLANNED'
+    const reason = closeReasonFor(item.status)
     if (!reason || !item.status) continue
     if (isRecent(item, ctx)) {
       plan.skipped.push({ ref: issue.ref, reason: 'recently edited' })
@@ -78,6 +72,7 @@ export function planStatus(snapshot: Snapshot, ctx: PlanContext): Plan {
     plan.writes.push({
       type: 'status',
       itemId: item.id,
+      issueId: issue.id,
       ref: issue.ref,
       from: item.status,
       optionName: target,

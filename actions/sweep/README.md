@@ -20,9 +20,9 @@ Weekly reconciliation of the org project. It reads the whole project once into m
 - A write cap (default 1000): a larger plan writes nothing and fails the run (a dry run only warns).
 - Items edited in the last 10 minutes are skipped and listed.
 - One failing write does not stop the others and does not cascade into work that depends on it; the run ends failed.
-- Status options are resolved live by name; a missing option fails the run before any write.
+- Status is an organization issue field: it is read from the project item's issue field value and written on the issue with `setIssueFieldValue`. The field and its options are resolved live by name; a missing field or option fails the run before any write.
 - Running it twice in a row plans zero writes the second time.
-- The sweep writes with the automation token, so its closes do fire the managed callers in the product repositories (a Status or link change fires nothing). Those runs are redundant but harmless (the Status is already set, there is nothing left to unblock); to avoid a storm, closes are paced (`close_pause_ms`, 4 s by default: at most about 0.5 pool jobs per second against a capacity of about 0.6) and capped by `max_writes`.
+- The sweep writes with the automation token, so its closes do fire the managed callers in the product repositories and a Status write fires `issues: field_added` there too, because Status is an organization issue field (a link change fires nothing). Those runs are redundant but harmless (the Status is already set, the issue already closed, there is nothing left to unblock); to avoid a storm, closes and Status writes are paced (`close_pause_ms`, 4 s by default: at most about 0.25 pool jobs per second against a capacity of about 0.6) and capped by `max_writes`.
 - Concurrency groups are per repository, so the sweep only protects itself from overlapping (its own group); races with live events rely on the recent-edit skip and on writes that are safe to repeat.
 
 ## Inputs

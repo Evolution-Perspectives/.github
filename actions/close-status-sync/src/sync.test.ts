@@ -1,167 +1,132 @@
-// Tests for the close-status-sync action (issue close -> project Status), run against fakes.
+// Tests for the close-status-sync action (issue close -> Status issue field), run against the stateful fake issue.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fakes } from '../../../lib/testing.ts'
-import { statusSync } from '../../close-state-sync/src/sync.testkit.ts'
+import { fakes, statusWorld, type WorldOptions } from '../../../lib/testing.ts'
+import { STATUS, STATUS_ORDER } from '../../../lib/status.ts'
 import { closeStatusSync, type Inputs } from './sync.ts'
-
-const PROJECT = 'PVT_kwDOtestproject'
-
-const OPTION = { done: 'opt-done', canceled: 'opt-canceled', pendingRelease: 'opt-pending-release' }
-
-interface Field {
-  id: string
-  options: { id: string; name: string }[]
-}
-
-const STATUS_FIELD: Field = {
-  id: 'PVTSSF_status',
-  options: [
-    { id: OPTION.done, name: '🏆 Done' },
-    { id: OPTION.canceled, name: '❌ Canceled' },
-    { id: OPTION.pendingRelease, name: '📤 Pending Release' },
-    { id: 'opt-in-review', name: '🧪 In Review' }
-  ]
-}
-
-interface Opts {
-  status: string | null
-  optionId?: string
-  statusField?: Field | null
-  node?: unknown
-}
 
 const baseInputs = (stateReason: string): Inputs => ({
   issueNodeId: 'I_issue1',
   stateReason,
   sourceRepository: 'org/repo',
-  projectId: PROJECT,
+  projectId: 'PVT_kwDOtestproject',
   dryRun: false,
   debug: false
 })
 
-/** Runs the action on an issue tracked in the project with the given current Status. */
-async function closeSync(stateReason: string, opts: Opts, inputs: Partial<Inputs> = {}) {
-  const { status, optionId = 'x', statusField = STATUS_FIELD, node } = opts
-  const f = fakes((query) => {
-    if (/field\(name: "Status"\)/.test(query)) return { node: { field: statusField } }
-    if (node !== undefined) return { node }
-    return {
-      node: {
-        __typename: 'Issue',
-        id: 'I_issue1',
-        number: 7,
-        repository: { nameWithOwner: 'org/repo' },
-        projectItems: {
-          pageInfo: { hasNextPage: false, endCursor: null },
-          nodes: [{ id: 'PVTI_item1', project: { id: PROJECT }, fieldValueByName: status ? { optionId, name: status } : null }]
-        }
-      }
-    }
-  })
-  await closeStatusSync(f, { ...baseInputs(stateReason), ...inputs })
-  const results = f.logs.summary.map((l) => /^Status: (skipped-.+|updated|dry-run-no-write)$/.exec(l)?.[1]).filter((r): r is string => Boolean(r))
-  return { mutations: f.mutations, logs: f.logs, results }
+/** Runs the action on an issue holding the given Status. */
+async function closeSync(stateReason: string, status: string | null, inputs: Partial<Inputs> = {}, world: WorldOptions = {}) {
+  const w = statusWorld({ ...world, issue: { status, state: 'CLOSED', stateReason: 'COMPLETED', ...world.issue } })
+  await closeStatusSync(w, { ...baseInputs(stateReason), ...inputs })
+  const results = w.logs.summary.map((l) => /^Status: (skipped-.+|updated|dry-run-no-write)$/.exec(l)?.[1]).filter((r): r is string => Boolean(r))
+  return { world: w, writes: w.writes, results, logs: w.logs }
 }
 
+test('a completed close sets Done from every Status except In Review and Pending Release', async () => {
+  for (const status of STATUS_ORDER.filter((s) => ![STATUS.inReview, STATUS.pendingRelease, STATUS.done, STATUS.canceled].includes(s as never))) {
+    const { writes, world } = await closeSync('completed', status)
+    assert.deepEqual(writes, [`status:${STATUS.done}`], status)
+    assert.equal(world.issue.status, STATUS.done)
+  }
+  const empty = await closeSync('completed', null)
+  assert.deepEqual(empty.writes, [`status:${STATUS.done}`])
+  const fromCanceled = await closeSync('completed', STATUS.canceled)
+  assert.deepEqual(fromCanceled.writes, [`status:${STATUS.done}`])
+})
+
 test('closing from In Review sets Pending Release', async () => {
-  const { mutations } = await closeSync('completed', { status: '🧪 In Review', optionId: 'opt-in-review' })
-  assert.equal(mutations.length, 1)
-  assert.equal(mutations[0]!.vars.optionId, OPTION.pendingRelease)
+  const { writes, world } = await closeSync('completed', STATUS.inReview)
+  assert.deepEqual(writes, [`status:${STATUS.pendingRelease}`])
+  assert.match(world.mutations[0]!.query, /setIssueFieldValue/)
+  assert.doesNotMatch(world.mutations[0]!.query, /updateProjectV2ItemFieldValue/)
 })
 
 test('closing never overwrites Pending Release', async () => {
-  const { mutations, results } = await closeSync('completed', { status: '📤 Pending Release', optionId: OPTION.pendingRelease })
-  assert.equal(mutations.length, 0)
-  assert.ok(results.includes('skipped-keep-pending-release'))
-})
-
-test('closing from any other status still sets Done', async () => {
-  for (const status of ['🌱 In Progress', '💎 Ready', '📡 Pending Deploy', '📦 Backlog', null]) {
-    const { mutations } = await closeSync('completed', { status })
-    assert.equal(mutations.length, 1, String(status))
-    assert.equal(mutations[0]!.vars.optionId, OPTION.done, String(status))
-  }
+  const { writes, results } = await closeSync('completed', STATUS.pendingRelease)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(results, ['skipped-keep-pending-release'])
 })
 
 test('closing when already Done writes nothing', async () => {
-  const { mutations } = await closeSync('completed', { status: '🏆 Done', optionId: OPTION.done })
-  assert.equal(mutations.length, 0)
+  const { writes, results } = await closeSync('completed', STATUS.done)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(results, ['skipped-already-in-sync'])
 })
 
 test('not planned and duplicate close to Canceled, even from Pending Release or In Review', async () => {
   for (const stateReason of ['not_planned', 'duplicate']) {
-    for (const status of ['📤 Pending Release', '🧪 In Review', '🌱 In Progress']) {
-      const { mutations } = await closeSync(stateReason, { status })
-      assert.equal(mutations.length, 1, `${stateReason} ${status}`)
-      assert.equal(mutations[0]!.vars.optionId, OPTION.canceled, `${stateReason} ${status}`)
+    for (const status of [STATUS.pendingRelease, STATUS.inReview, STATUS.inProgress, null]) {
+      const { writes } = await closeSync(stateReason, status)
+      assert.deepEqual(writes, [`status:${STATUS.canceled}`], `${stateReason} ${status}`)
     }
+    assert.deepEqual((await closeSync(stateReason, STATUS.canceled)).writes, [], stateReason)
   }
 })
 
-test('close from In Review in dry-run does not write', async () => {
-  const { mutations } = await closeSync('completed', { status: '🧪 In Review' }, { dryRun: true })
-  assert.equal(mutations.length, 0)
+test('dry-run writes nothing and says what it would do', async () => {
+  const { writes, results, logs } = await closeSync('completed', STATUS.inReview, { dryRun: true })
+  assert.deepEqual(writes, [])
+  assert.deepEqual(results, ['dry-run-no-write'])
+  assert.match(logs.info.join('\n'), /Would set Status .* to "📤 Pending Release"/)
 })
 
-test('unrecognized close reason writes nothing', async () => {
-  const { mutations } = await closeSync('something_else', { status: '🧪 In Review' })
-  assert.equal(mutations.length, 0)
+test('an unrecognized close reason writes nothing and does not read the issue', async () => {
+  const { writes, world, results } = await closeSync('something_else', STATUS.inReview)
+  assert.deepEqual([writes, world.mutations.length, results], [[], 0, ['skipped-unrecognized-reason']])
+  assert.equal(world.logs.warning.length, 1)
 })
 
 test('the close reason is matched case-insensitively', async () => {
-  const { mutations } = await closeSync('COMPLETED', { status: '🌱 In Progress' })
-  assert.equal(mutations[0]!.vars.optionId, OPTION.done)
+  assert.deepEqual((await closeSync('COMPLETED', STATUS.inProgress)).writes, [`status:${STATUS.done}`])
 })
 
-test('the Status field and option IDs are resolved live by name, not stored in the code', async () => {
-  const { mutations } = await closeSync('completed', { status: '🌱 In Progress' })
-  assert.equal(mutations[0]!.vars.fieldId, 'PVTSSF_status')
-  const renumbered: Field = { id: 'PVTSSF_other', options: STATUS_FIELD.options.map((o) => ({ ...o, id: `${o.id}x` })) }
-  const live = await closeSync('completed', { status: '🌱 In Progress', statusField: renumbered })
-  assert.equal(live.mutations[0]!.vars.fieldId, 'PVTSSF_other')
-  assert.equal(live.mutations[0]!.vars.optionId, `${OPTION.done}x`)
+test('the field and option IDs are resolved live by name, not stored in the code', async () => {
+  const w = statusWorld({ issue: { status: STATUS.inProgress } })
+  const original = w.graphql
+  // Renumber the live options: the write must carry whatever the organization returns now.
+  const renumbered = (async (query: string, vars?: Record<string, unknown>) => {
+    const res = (await original(query, vars)) as { node?: { repository?: { owner?: { issueFields?: { nodes?: { id: string; options: { id: string; name: string }[] }[] } } } } }
+    for (const f of res.node?.repository?.owner?.issueFields?.nodes ?? []) {
+      f.id = 'IFSS_renumbered'
+      f.options = f.options.map((o) => ({ ...o, id: `x-${o.id}` }))
+    }
+    return res
+  }) as typeof w.graphql
+  const mutations: Record<string, unknown>[] = []
+  await closeStatusSync(
+    { graphql: ((q: string, v?: Record<string, unknown>) => (/^\s*mutation/.test(q) ? (mutations.push(v ?? {}), {}) : renumbered(q, v))) as typeof w.graphql, core: w.core },
+    baseInputs('completed')
+  )
+  assert.equal(mutations.length, 1)
+  assert.equal(mutations[0]!.fieldId, 'IFSS_renumbered')
+  assert.match(String(mutations[0]!.optionId), /^x-opt-/)
 })
 
-test('a missing Status option fails before any write', async () => {
-  const incomplete: Field = { id: 'PVTSSF_status', options: STATUS_FIELD.options.filter((o) => o.name !== '🏆 Done') }
-  const { mutations, logs } = await closeSync('completed', { status: '🌱 In Progress', statusField: incomplete })
-  assert.equal(mutations.length, 0)
-  assert.equal(logs.failed.length, 1)
+test('a missing Status option, or no Status field at all, fails before any write', async () => {
+  const noDone = await closeSync('completed', STATUS.inProgress, {}, { options: STATUS_ORDER.filter((s) => s !== STATUS.done) })
+  assert.deepEqual([noDone.writes, noDone.world.mutations.length, noDone.logs.failed.length], [[], 0, 1])
+  assert.match(noDone.logs.failed[0]!, /🏆 Done/)
+  const noField = await closeSync('completed', STATUS.inProgress, {}, { field: false })
+  assert.deepEqual([noField.world.mutations.length, noField.logs.failed.length], [0, 1])
+  assert.match(noField.logs.failed[0]!, /not found/)
 })
 
-test('an issue not tracked in the project, or not an issue, is skipped', async () => {
-  const notTracked = await closeSync('completed', {
-    status: null,
-    node: { __typename: 'Issue', id: 'I_issue1', number: 7, repository: { nameWithOwner: 'org/repo' }, projectItems: { pageInfo: { hasNextPage: false }, nodes: [] } }
-  })
-  assert.deepEqual([notTracked.mutations.length, notTracked.results], [0, ['skipped-not-in-project']])
-  const notIssue = await closeSync('completed', { status: null, node: { __typename: 'PullRequest' } })
-  assert.deepEqual([notIssue.mutations.length, notIssue.results], [0, ['skipped-not-an-issue']])
+test('a node that is not an issue is skipped', async () => {
+  const f = fakes(() => ({ node: { __typename: 'PullRequest' } }))
+  await closeStatusSync(f, baseInputs('completed'))
+  assert.equal(f.mutations.length, 0)
+  assert.ok(f.logs.summary.includes('Status: skipped-not-an-issue'))
+})
+
+test('an issue outside the project is handled like any other (Status is an issue field)', async () => {
+  const { writes } = await closeSync('completed', STATUS.inProgress, { projectId: '' })
+  assert.deepEqual(writes, [`status:${STATUS.done}`])
 })
 
 test('malformed or missing inputs fail before any call', async () => {
-  for (const inputs of [{ issueNodeId: 'x; y' }, { issueNodeId: '' }, { projectId: '' }, { sourceRepository: 'not a repo' }]) {
-    const r = await closeSync('completed', { status: '🌱 In Progress' }, inputs)
-    assert.equal(r.mutations.length, 0, JSON.stringify(inputs))
+  for (const inputs of [{ issueNodeId: 'x; y' }, { issueNodeId: '' }, { issueNodeId: 'null' }, { projectId: 'a b' }, { sourceRepository: 'not a repo' }]) {
+    const r = await closeSync('completed', STATUS.inProgress, inputs)
+    assert.equal(r.world.mutations.length, 0, JSON.stringify(inputs))
     assert.equal(r.logs.failed.length, 1, JSON.stringify(inputs))
   }
-})
-
-// ---------- with close-state-sync: the two directions must not loop ----------
-
-test('closing from In Review then syncing the new Status does not reopen or rewrite', async () => {
-  // 1. issue closed while In Review -> Status becomes Pending Release
-  const first = await closeSync('completed', { status: '🧪 In Review' })
-  assert.equal(first.mutations[0]!.vars.optionId, OPTION.pendingRelease)
-  // 2. the Status change fires the other action; the issue is closed (completed)
-  const second = await statusSync({ status: '📤 Pending Release', state: 'CLOSED', stateReason: 'COMPLETED' })
-  assert.equal(second.mutations.length, 0)
-})
-
-test('setting Pending Release on an open issue closes it and the close does not overwrite the Status', async () => {
-  const closeIt = await statusSync({ status: '📤 Pending Release', state: 'OPEN' })
-  assert.match(closeIt.mutations[0]!.query, /closeIssue/)
-  const afterClose = await closeSync('completed', { status: '📤 Pending Release', optionId: OPTION.pendingRelease })
-  assert.equal(afterClose.mutations.length, 0)
 })
