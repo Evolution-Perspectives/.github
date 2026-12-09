@@ -28,14 +28,14 @@ For a repo with content, the deploy SHALL propose changes on one fixed branch wi
 - **THEN** the deploy opens no pull request and makes no commit
 
 ### Requirement: Removal of retired callers
-When a caller is removed from the source, the deploy SHALL propose deleting its file in each repo, only if the file carries the managed header.
+When a caller is removed from the source, the deploy SHALL propose deleting its file in each repo, only if the file carries the managed header. The workflow `hook-project-item-updated-sync-close-state.yml` is not a managed caller and is removed from this repository by the change itself.
 
 #### Scenario: Caller retired
 - **WHEN** a caller is deleted from `.github/managed-workflows/`
 - **THEN** each repo receives a pull request deleting its managed copy
 
 ### Requirement: Manifest controls scope
-A manifest SHALL list the callers to deploy, the repos to exclude, and per-repo overrides (ref). New non-archived repos in the org SHALL be included by default.
+A manifest SHALL list the callers to deploy (five once the Status caller is added), the repos to exclude, and per-repo overrides (ref, secret management). New non-archived repos in the org SHALL be included by default.
 
 #### Scenario: Excluded repo
 - **WHEN** a repo is listed as excluded
@@ -44,6 +44,10 @@ A manifest SHALL list the callers to deploy, the repos to exclude, and per-repo 
 #### Scenario: New repo
 - **WHEN** a new repo is created in the org
 - **THEN** the next deploy includes it without a manifest change
+
+#### Scenario: New caller reaches every repository
+- **WHEN** the Status caller is added to the manifest and the deploy runs
+- **THEN** every included repository receives a pull request that adds only that file, labelled `[skip ci]`
 
 ### Requirement: Secret provisioning
 The deploy SHALL ensure each included repo has the automation token as a repo-level secret, and MUST NOT print its value in logs.

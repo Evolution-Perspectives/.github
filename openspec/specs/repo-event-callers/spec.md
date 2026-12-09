@@ -13,15 +13,23 @@ Each managed caller SHALL only declare its trigger and call a reusable workflow 
 - **THEN** every repo uses the new logic on its next event with no change to the repo
 
 ### Requirement: Supported callers
-The system SHALL provide callers for: issue opened (add the issue to the org project), issue closed (set Status from the close reason), and issue closed (remove the closed issue's blocking relationships).
+The system SHALL provide callers for: issue opened (add the issue to the org project), issue closed (set Status from the close reason), issue closed (remove the closed issue's blocking relationships), issue field changed for Prio (propagate Prio to sub-issues) and issue field changed for Status (close or reopen the issue from its Status).
 
 #### Scenario: Issue closed in a product repo
 - **WHEN** an issue is closed in a repo with the managed callers
-- **THEN** its project Status is set from the close reason and the issues it blocked are unblocked
+- **THEN** its Status is set from the close reason and the issues it blocked are unblocked
 
 #### Scenario: Issue opened in a product repo
 - **WHEN** an issue is opened in a repo with the managed callers
 - **THEN** it is added to the org project with Status `📦 Backlog`
+
+#### Scenario: Status moved in a product repo
+- **WHEN** the Status of an issue of a repo with the managed callers is moved to `📤 Pending Release`
+- **THEN** the issue is closed as completed by the Status caller of that repo
+
+#### Scenario: Other issue field in a product repo
+- **WHEN** an issue field other than `Prio` and `Status` changes
+- **THEN** no caller starts a job
 
 ### Requirement: Version pinning
 Managed callers SHALL reference reusable workflows by a version tag (`v1`) by default. A repo MAY follow a different ref through the manifest, to act as a pilot.
@@ -50,3 +58,10 @@ Managed callers SHALL NOT expose `workflow_dispatch` or any input, because they 
 #### Scenario: No manual trigger
 - **WHEN** a managed caller template is inspected
 - **THEN** it declares only its issue event trigger, no `workflow_dispatch` and no `inputs.` reference
+
+### Requirement: Prio change caller
+The system SHALL provide a caller for issue field changes (`field_added`, `field_removed`) that propagates the Prio of the changed issue to its sub-issues. Like the other callers it MUST contain no logic, declare no manual trigger or input, and run on the self-hosted pool in private repositories.
+
+#### Scenario: Prio changed in a product repo
+- **WHEN** the Prio of an issue changes in a repo with the managed callers
+- **THEN** its open sub-issues are reconciled with the table
