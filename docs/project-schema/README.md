@@ -15,7 +15,7 @@ live so a stale file can never break production.
 | `fields.json` | Every field: name, ID, `dataType` (display order kept) |
 | `options/<field>.json` | One file per single- or multi-select field (Status, Prio, Produit, Charge, Fiabilite, Périmètre, Métier, Marque): field ID and options with IDs, in display order |
 | `workflows.json` | Built-in project automations (Settings > Workflows) and whether each is enabled. Currently all disabled: this repo's Actions replace them |
-| `issue-fields.json` | Org-level issue fields (distinct from project fields), with the options of single-select ones. Currently `Prio` |
+| `issue-fields.json` | Org-level issue fields (distinct from project fields), with the options of single-select ones. Currently `Prio` and `Statut` (the Status) |
 | `users.json` | Org members: login, name, node ID, role (ADMIN/MEMBER). The people Assignees and Reviewers can point at. No emails |
 | `teams.json` | Org teams: slug, name, node ID, privacy, parent, member logins. Empty until teams are created |
 | `labels.json` | Labels (name, color, description) per repo in `repos.json` `withItems` |

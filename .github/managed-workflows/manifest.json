@@ -3,6 +3,7 @@
     "org-issue-closed-remove-blocking.yml",
     "org-issue-closed-sync-status.yml",
     "org-issue-field-changed-propagate-prio.yml",
+    "org-issue-field-changed-sync-close-state.yml",
     "org-issue-opened-add-to-project.yml"
   ],
   "exclude": [],

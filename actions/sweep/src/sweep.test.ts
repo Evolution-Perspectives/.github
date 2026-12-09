@@ -121,7 +121,7 @@ test('drafts and pull requests are ignored', async () => {
   const base = board.graphql
   board.graphql = (async (query: string, vars?: Record<string, unknown>) => {
     const res = (await base(query, vars)) as { node?: { items?: { nodes: { content: unknown }[] } } }
-    if (res.node?.items) res.node.items.nodes.push({ id: 'PVTI_draft', updatedAt: '2020-01-01T00:00:00Z', fieldValueByName: null, content: { __typename: 'DraftIssue' } } as never)
+    if (res.node?.items) res.node.items.nodes.push({ id: 'PVTI_draft', updatedAt: '2020-01-01T00:00:00Z', status: null, content: { __typename: 'DraftIssue' } } as never)
     return res
   }) as typeof base
   const { logs } = await run(drift(), config({ dryRun: true }), board)
@@ -139,13 +139,13 @@ test('the configuration is validated and safe by default', () => {
   }
 })
 
-test('closes are paced more slowly than other writes because each one fires workflows in its repository', async () => {
+test('closes and Status writes are paced more slowly than other writes because each one fires workflows in its repository', async () => {
   const sleeps: number[] = []
   const board = makeBoard(drift())
   const f = fakes(() => ({}))
   await sweep({ graphql: board.graphql, core: f.core }, config({ pauseMs: 10, closePauseMs: 500 }), { now: NOW, sleep: async (ms) => { sleeps.push(ms) } })
-  // writes in order: close, status, status, unblock, unblock -> the pause after the close is the long one
-  assert.deepEqual(sleeps, [500, 10, 10, 10])
+  // writes in order: close, status, status, unblock, unblock -> the pauses after the close and the Status writes are the long ones
+  assert.deepEqual(sleeps, [500, 500, 500, 10])
 })
 
 // ---------- end date stage, whole pipeline
@@ -277,4 +277,41 @@ test('a closed parent gives nothing, and no Prio field means no prio stage', asy
   closedParent.issues[0]!.stateReason = 'COMPLETED'
   assert.equal((await run(closedParent, config())).board.mutations.filter((m) => m.kind === 'prio').length, 0)
   assert.equal((await run(prioTree({ prioField: false }), config())).board.mutations.length, 0)
+})
+
+// ---------- Status is an organization issue field
+
+test('Status is written on the issue with setIssueFieldValue, from the live field and option ids, never as a project field', async () => {
+  const { board } = await run(drift(), config())
+  const statusWrites = board.mutations.filter((m) => m.kind === 'status')
+  assert.equal(statusWrites.length, 2)
+  for (const w of statusWrites) {
+    assert.equal(w.vars.fieldId, 'IFSS_status')
+    assert.ok(String(w.vars.issueId).startsWith('I_'))
+    assert.equal(w.vars.itemId, undefined)
+  }
+  assert.deepEqual(statusWrites.map((w) => [w.vars.issueId, w.vars.optionId]), [['I_2', DEFAULT_OPTIONS['🏆 Done']], ['I_3', DEFAULT_OPTIONS['❌ Canceled']]])
+})
+
+test('the Status of an item is read from its issue field value', async () => {
+  const board = makeBoard(drift())
+  const { logs } = await run(drift(), config({ dryRun: true }), board)
+  assert.deepEqual(logs.failed, [])
+  assert.ok(logs.info.some((m) => /Would close .*#1/.test(m) || /org\/app#1/.test(m)), logs.info.join('\n'))
+})
+
+test('no Status issue field in the organization fails before any write', async () => {
+  const { board, logs } = await run(drift({ statusField: false }), config())
+  assert.equal(board.mutations.length, 0)
+  assert.equal(logs.failed.length, 1)
+  assert.match(logs.failed[0]!, /Statut/)
+})
+
+test('an item with no Status value is treated as empty and gets its Status from the close reason', async () => {
+  const spec: BoardSpec = {
+    issues: [{ id: 'I_1', number: 1, state: 'CLOSED', stateReason: 'COMPLETED' }],
+    items: [{ id: 'PVTI_1', issue: 'I_1', status: null }]
+  }
+  const { board } = await run(spec, config())
+  assert.equal(board.items.get('PVTI_1')!.status, '🏆 Done')
 })

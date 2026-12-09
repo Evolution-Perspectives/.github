@@ -17,7 +17,7 @@ interface Node {
 }
 
 /** A tree of issues keyed by id; queries read it and the mutations change it. */
-function tree(nodes: Node[], opts: { failSet?: string[]; prioField?: boolean } = {}) {
+function tree(nodes: Node[], opts: { failSet?: string[]; prioField?: boolean; statusOptions?: string[] } = {}) {
   const issues = new Map(nodes.map((n) => [n.id, { state: 'OPEN', prio: null, children: [], ...n }] as const))
   const detached: string[] = []
   const statuses: string[] = []
@@ -35,16 +35,21 @@ function tree(nodes: Node[], opts: { failSet?: string[]; prioField?: boolean } =
   const f = fakes(
     (query, vars) => {
       const id = vars.id as string
-      if (/field\(name: "Status"\)/.test(query)) return { node: { field: { id: 'PVTSSF_status', options: [{ id: 'opt-backlog', name: BACKLOG_STATUS }] } } }
       if (/subIssues/.test(query)) {
         return { node: { subIssues: { pageInfo: { hasNextPage: false }, nodes: (issues.get(id)!.children ?? []).map(view) } } }
       }
-      const fields = opts.prioField === false ? [] : [{ id: 'IFSS_prio', name: 'Prio', options: ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'].map((name) => ({ id: OPTION_ID(name), name })) }]
+      const statusField = { id: 'IFSS_status', name: 'Statut', options: (opts.statusOptions ?? [BACKLOG_STATUS]).map((name) => ({ id: `opt-status-${name}`, name })) }
+      const fields = [
+        ...(opts.prioField === false ? [] : [{ id: 'IFSS_prio', name: 'Prio', options: ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'].map((name) => ({ id: OPTION_ID(name), name })) }]),
+        statusField
+      ]
       const base = view(id)
       return { node: { ...base, repository: { nameWithOwner: 'org/repo', owner: { issueFields: { nodes: fields } } } } }
     },
     (query, vars) => {
-      if (/setIssueFieldValue/.test(query)) {
+      if (/setIssueFieldValue/.test(query) && vars.fieldId === 'IFSS_status') {
+        statuses.push(`${vars.issueId}:${vars.optionId}`)
+      } else if (/setIssueFieldValue/.test(query)) {
         if (opts.failSet?.includes(vars.issueId as string)) throw new Error('boom')
         const name = ['🔥Urgent', '⚡Important', '🌿 Planifié', '💧 Secondaire', '🪼  Optionnel'].find((n) => OPTION_ID(n) === vars.optionId)!
         issues.get(vars.issueId as string)!.prio = name
@@ -54,8 +59,6 @@ function tree(nodes: Node[], opts: { failSet?: string[]; prioField?: boolean } =
         detached.push(vars.subIssueId as string)
       } else if (/addProjectV2ItemById/.test(query)) {
         return { addProjectV2ItemById: { item: { id: `item-${vars.contentId}` } } }
-      } else if (/updateProjectV2ItemFieldValue/.test(query)) {
-        statuses.push(`${vars.itemId}:${vars.optionId}`)
       }
       return {}
     }
@@ -116,7 +119,8 @@ test('Urgent raises Planifié, Important and empty, and detaches Secondaire and 
   assert.deepEqual(prios(t, 'I_p', 'I_i', 'I_e'), [U, U, U])
   assert.deepEqual(t.detached, ['I_s', 'I_o'])
   assert.deepEqual(t.issues.get('I_root')!.children, ['I_p', 'I_i', 'I_e'])
-  assert.deepEqual(t.statuses, ['item-I_s:opt-backlog', 'item-I_o:opt-backlog'])
+  assert.deepEqual(t.statuses, [`I_s:opt-status-${BACKLOG_STATUS}`, `I_o:opt-status-${BACKLOG_STATUS}`])
+  assert.ok(t.mutations.every((m) => !/updateProjectV2ItemFieldValue/.test(m.query)), 'Status is written through the issue field only')
   // The detached issues keep their own Prio and their own subtree.
   assert.deepEqual(prios(t, 'I_s', 'I_o', 'I_s1'), [S, O, O])
   assert.deepEqual(t.issues.get('I_s')!.children, ['I_s1'])
@@ -185,4 +189,20 @@ test('malformed or missing inputs fail before any call', async () => {
   await propagatePrio(t, inputs({ sourceRepository: 'not a repo' }))
   assert.equal(t.logs.failed.length, 3)
   assert.equal(t.mutations.length, 0)
+})
+
+test('a detach without the Backlog option fails before the sub-issue is removed', async () => {
+  const t = tree(
+    [
+      { id: 'I_root', prio: U, children: ['I_s'] },
+      { id: 'I_s', prio: S }
+    ],
+    { statusOptions: ['🏆 Done'] }
+  )
+  await propagatePrio(t, inputs())
+  assert.deepEqual(t.detached, [])
+  assert.deepEqual(t.statuses, [])
+  assert.deepEqual(t.issues.get('I_root')!.children, ['I_s'])
+  assert.equal(t.logs.failed.length, 1)
+  assert.match(t.logs.warning.join('\n'), /Backlog/)
 })

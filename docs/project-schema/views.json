@@ -8,7 +8,7 @@
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Labels",
       "Linked pull requests",
       "Milestone",
@@ -45,7 +45,7 @@
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Linked pull requests",
       "Sub-issues progress"
     ],
@@ -58,11 +58,11 @@
     "name": "Filipe",
     "id": "PVTV_lADOCIcusc4BOGrDzgJYhsQ",
     "layout": "TABLE_LAYOUT",
-    "filter": "assignee:FilipeCardante is:open repo:Evolution-Perspectives/hubspot-theme has:status",
+    "filter": "assignee:FilipeCardante is:open repo:Evolution-Perspectives/hubspot-theme has:statut",
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Linked pull requests",
       "Sub-issues progress",
       "Sprint"
@@ -76,7 +76,7 @@
     "name": "Roadmap Globale",
     "id": "PVTV_lADOCIcusc4BOGrDzgKN5yE",
     "layout": "ROADMAP_LAYOUT",
-    "filter": "type:Projet is:open -status:\"📦 Backlog\" -has:parent-issue",
+    "filter": "type:Projet is:open -statut:\"📦 Backlog\" -has:parent-issue",
     "visibleFields": [],
     "groupBy": [],
     "verticalGroupBy": [],
@@ -92,11 +92,11 @@
     "name": "Reviews",
     "id": "PVTV_lADOCIcusc4BOGrDzgLpvys",
     "layout": "TABLE_LAYOUT",
-    "filter": "status:\"🧪 In Review\"",
+    "filter": "statut:\"🧪 In Review\"",
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Prio"
     ],
     "groupBy": [],
@@ -108,11 +108,11 @@
     "name": "Coralie",
     "id": "PVTV_lADOCIcusc4BOGrDzgMZtX8",
     "layout": "TABLE_LAYOUT",
-    "filter": "assignee:CoraliePB is:open repo:Evolution-Perspectives/hubspot-theme has:status",
+    "filter": "assignee:CoraliePB is:open repo:Evolution-Perspectives/hubspot-theme has:statut",
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Sprint"
     ],
     "groupBy": [],
@@ -128,7 +128,7 @@
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status"
+      "Statut"
     ],
     "groupBy": [],
     "verticalGroupBy": [
@@ -159,11 +159,11 @@
     "name": "Fabienne",
     "id": "PVTV_lADOCIcusc4BOGrDzgMlYf8",
     "layout": "TABLE_LAYOUT",
-    "filter": "assignee:fabiennelv OR (status:\"🧪 In Review\" validation:fabienneLV)",
+    "filter": "assignee:fabiennelv OR (statut:\"🧪 In Review\" validation:fabienneLV)",
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Sprint",
       "Validation"
     ],
@@ -187,7 +187,7 @@
     "visibleFields": [
       "Title",
       "Assignees",
-      "Status",
+      "Statut",
       "Charge",
       "Sub-issues progress",
       "Sprint"
@@ -206,74 +206,18 @@
     ]
   },
   {
-    "number": 29,
-    "name": "Main Kanban",
-    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNA",
-    "layout": "BOARD_LAYOUT",
-    "filter": "no:parent-issue",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Status",
-      "Charge",
-      "Sub-issues progress",
-      "Produit",
-      "Marque",
-      "Start date",
-      "End date",
-      "Prio"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [
-      "Status"
-    ],
-    "sortBy": [
-      {
-        "field": "Prio",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
     "number": 30,
     "name": "Nico",
     "id": "PVTV_lADOCIcusc4BOGrDzgMzCNU",
     "layout": "TABLE_LAYOUT",
-    "filter": "assignee:NicolasCesariEP -is:closed status:\"💎 Ready\",\"🌱 In Progress\",\"⏳ Paused\",\"📦 Backlog\"",
+    "filter": "assignee:NicolasCesariEP -is:closed statut:\"💎 Ready\",\"🌱 In Progress\",\"⏳ Paused\",\"📦 Backlog\"",
     "visibleFields": [
       "Title",
-      "Status",
+      "Statut",
       "Prio"
     ],
     "groupBy": [],
     "verticalGroupBy": [],
-    "sortBy": [
-      {
-        "field": "Prio",
-        "direction": "ASC"
-      }
-    ]
-  },
-  {
-    "number": 31,
-    "name": "Micro Kanban",
-    "id": "PVTV_lADOCIcusc4BOGrDzgMzCNg",
-    "layout": "BOARD_LAYOUT",
-    "filter": "no:sub-issues-progress",
-    "visibleFields": [
-      "Title",
-      "Assignees",
-      "Status",
-      "Linked pull requests",
-      "Parent issue",
-      "Sub-issues progress",
-      "Start date",
-      "End date"
-    ],
-    "groupBy": [],
-    "verticalGroupBy": [
-      "Status"
-    ],
     "sortBy": [
       {
         "field": "Prio",
@@ -316,6 +260,62 @@
     "groupBy": [],
     "verticalGroupBy": [
       "Prio"
+    ],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 39,
+    "name": "Main Kanban",
+    "id": "PVTV_lADOCIcusc4BOGrDzgM79uQ",
+    "layout": "BOARD_LAYOUT",
+    "filter": "no:parent-issue",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Charge",
+      "Sub-issues progress",
+      "Produit",
+      "Marque",
+      "Start date",
+      "End date",
+      "Prio",
+      "Statut"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [
+      "Statut"
+    ],
+    "sortBy": [
+      {
+        "field": "Prio",
+        "direction": "ASC"
+      }
+    ]
+  },
+  {
+    "number": 40,
+    "name": "Micro Kanban",
+    "id": "PVTV_lADOCIcusc4BOGrDzgM79uU",
+    "layout": "BOARD_LAYOUT",
+    "filter": "no:sub-issues-progress",
+    "visibleFields": [
+      "Title",
+      "Assignees",
+      "Linked pull requests",
+      "Parent issue",
+      "Sub-issues progress",
+      "Start date",
+      "End date",
+      "Statut"
+    ],
+    "groupBy": [],
+    "verticalGroupBy": [
+      "Statut"
     ],
     "sortBy": [
       {

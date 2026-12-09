@@ -1,16 +1,21 @@
 name: Status to close state sync
-description: Close or reopen an issue from its project Status.
+description: Close or reopen an issue from its Status issue field.
 inputs:
-  project_id:
-    description: Projects v2 node ID considered as source of truth.
+  issue_node_id:
+    description: Node ID of the issue whose Status changed.
     required: true
-  item_node_id:
-    description: Projects v2 item node ID whose Status field changed.
-    required: true
+  field_name:
+    description: Name of the issue field that changed, from the event. Any name other than "Statut" is ignored; empty proceeds.
+    required: false
+    default: ""
   source_repository:
     description: Repository where the source event originated.
     required: false
     default: unknown
+  reopen_grace_seconds:
+    description: An issue closed less than this many seconds ago is not reopened, because the close caller is about to align its Status.
+    required: false
+    default: "120"
   dry_run:
     description: If true, validate and summarize without closing/reopening the issue.
     required: false

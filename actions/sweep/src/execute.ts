@@ -1,20 +1,12 @@
 // Applies planned writes through the API, one at a time, isolating failures.
 import type { GraphQL } from '../../../lib/types.ts'
 import type { Config, PlanContext, Snapshot, StageName, StagePlan, Write } from './model.ts'
+import { writeStatus } from '../../../lib/status.ts'
 import { STAGES, applyWrite, describeWrite } from './plan.ts'
 
 const CLOSE_MUTATION = `
   mutation($issueId: ID!, $reason: IssueClosedStateReason!) {
     closeIssue(input: { issueId: $issueId, stateReason: $reason }) { clientMutationId }
-  }
-`
-
-const STATUS_MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) { projectV2Item { id } }
   }
 `
 
@@ -59,12 +51,8 @@ export async function executeWrite(graphql: GraphQL, snapshot: Snapshot, write: 
       await graphql(CLOSE_MUTATION, { issueId: write.issueId, reason: write.reason })
       return
     case 'status':
-      await graphql(STATUS_MUTATION, {
-        projectId: snapshot.projectId,
-        itemId: write.itemId,
-        fieldId: snapshot.statusField.id,
-        optionId: write.optionId
-      })
+      // Status is an organization issue field: written on the issue, resolved live by name.
+      await writeStatus(graphql, write.issueId, snapshot.statusField, write.optionName)
       return
     case 'unblock':
       await graphql(UNBLOCK_MUTATION, { issueId: write.issueId, blockingIssueId: write.blockingIssueId })
@@ -113,8 +101,9 @@ export async function runStages(
     const result = plan(snapshot, ctx)
     for (const write of result.writes) {
       if (lastPause > 0) await clock.sleep(lastPause)
-      // A close fires `issues: closed` workflows (the managed callers) in the issue's repository: space those out.
-      lastPause = write.type === 'close' ? config.closePauseMs : config.pauseMs
+      // A close fires `issues: closed` and a Status write fires `issues: field_added` (the managed callers) in the
+      // issue's repository: space those out.
+      lastPause = write.type === 'close' || write.type === 'status' ? config.closePauseMs : config.pauseMs
       try {
         await executeWrite(graphql, snapshot, write)
         applyWrite(snapshot, write)

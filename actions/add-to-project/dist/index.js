@@ -36489,6 +36489,41 @@ function reconcile(parent, child) {
     }
 }
 
+/** GitHub reserves the issue field name "Status" (it is taken by the project's built-in field), so the organization issue field is "Statut". */
+const STATUS_FIELD = 'Statut';
+/** The Status of an issue from its issue field values, or null when it has none. */
+const statusOf = (values) => values?.nodes?.find((v) => v.field?.name === STATUS_FIELD)?.name ?? null;
+/** The Status field among the organization issue fields, or null when the organization has none. */
+function pickStatusField(fields) {
+    const field = fields?.nodes?.find((f) => f.name === STATUS_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
+/** Throws before any write when the field is missing or lacks one of the options the caller needs. */
+function requireOptions(field, names, where) {
+    if (!field)
+        throw new Error(`Issue field "${STATUS_FIELD}" not found in ${where}.`);
+    const missing = names.filter((name) => !(name in field.options));
+    if (missing.length > 0)
+        throw new Error(`Status option(s) not found in ${where}: ${missing.join(', ')}.`);
+    return field;
+}
+const SET_STATUS_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
+    }
+  }
+`;
+/** Writes the Status of an issue; the option is resolved by name from the field the caller already read. */
+async function writeStatus(graphql, issueId, field, name) {
+    const optionId = field.options[name];
+    if (!optionId)
+        throw new Error(`Status option "${name}" not found.`);
+    await graphql(SET_STATUS_MUTATION, { issueId, fieldId: field.id, optionId });
+}
+
 // Input validation shared by every action. Inputs reach GraphQL only after passing these checks.
 const NODE_ID_PATTERN = /^[A-Za-z0-9_+/=-]+$/;
 /** True for an empty value or the literal strings a caller sends for a missing value. */
@@ -36558,41 +36593,10 @@ const ADD_MUTATION = `
     }
   }
 `;
-const SET_STATUS_MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId,
-      itemId: $itemId,
-      fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) {
-      projectV2Item {
-        id
-      }
-    }
-  }
-`;
 const SET_PRIO_MUTATION = `
   mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
     setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
       issue { id }
-    }
-  }
-`;
-const STATUS_FIELD_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        field(name: "Status") {
-          ... on ProjectV2SingleSelectField {
-            id
-            options {
-              id
-              name
-            }
-          }
-        }
-      }
     }
   }
 `;
@@ -36610,20 +36614,6 @@ async function addToProject({ graphql, core }, inputs) {
         core.setFailed('Malformed node ID in inputs (issue_node_id or project_id does not match expected node ID shape).');
         return;
     }
-    // Resolve the Status field and option live, by name: no option IDs are stored here.
-    let statusFieldId = '';
-    let statusOptionId = '';
-    if (statusName) {
-        const meta = await graphql(STATUS_FIELD_QUERY, { projectId });
-        const field = meta?.node?.field;
-        const option = (field?.options ?? []).find((o) => o.name === statusName);
-        if (!field?.id || !option) {
-            core.setFailed(`Status option "${statusName}" not found in project ${projectId}.`);
-            return;
-        }
-        statusFieldId = field.id;
-        statusOptionId = option.id;
-    }
     const res = await graphql(ISSUE_QUERY, { id: issueNodeId });
     const issue = res?.node;
     if (!issue) {
@@ -36631,6 +36621,17 @@ async function addToProject({ graphql, core }, inputs) {
         return;
     }
     const issueRef = `${issue.repository.nameWithOwner}#${issue.number}`;
+    // Resolve the Status field and option live, by name, before anything is written: no ID is stored here.
+    let statusField = null;
+    if (statusName) {
+        try {
+            statusField = requireOptions(pickStatusField(issue.repository.owner?.issueFields), [statusName], `the organization of ${issueRef}`);
+        }
+        catch (error) {
+            core.setFailed(error instanceof Error ? error.message : String(error));
+            return;
+        }
+    }
     const alreadyPresent = (issue.projectItems?.nodes ?? []).some((item) => item.project?.id === projectId);
     if (debug) {
         core.info(`Resolved issue: ${issueRef}`);
@@ -36653,15 +36654,11 @@ async function addToProject({ graphql, core }, inputs) {
         status = 'dry-run';
     }
     else {
-        const addRes = await graphql(ADD_MUTATION, { projectId, contentId: issueNodeId });
+        await graphql(ADD_MUTATION, { projectId, contentId: issueNodeId });
         status = 'added';
-        if (statusFieldId && statusOptionId) {
-            await graphql(SET_STATUS_MUTATION, {
-                projectId,
-                itemId: addRes.addProjectV2ItemById.item.id,
-                fieldId: statusFieldId,
-                optionId: statusOptionId
-            });
+        // A Status the issue already has is kept: the field belongs to the issue, not to the project item.
+        if (statusField && statusName && !statusOf(issue.issueFieldValues)) {
+            await writeStatus(graphql, issueNodeId, statusField, statusName);
         }
     }
     if (inheritsPrio && inherited.kind === 'set' && !dryRun && status === 'added' && prioField?.id && prioOption) {

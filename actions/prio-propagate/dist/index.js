@@ -36489,6 +36489,42 @@ function reconcile(parent, child) {
     }
 }
 
+/** GitHub reserves the issue field name "Status" (it is taken by the project's built-in field), so the organization issue field is "Statut". */
+const STATUS_FIELD = 'Statut';
+/** The nine options of the Status field. IDs are resolved live from the organization. */
+const STATUS = {
+    backlog: '📦 Backlog'};
+/** The Status field among the organization issue fields, or null when the organization has none. */
+function pickStatusField(fields) {
+    const field = fields?.nodes?.find((f) => f.name === STATUS_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
+/** Throws before any write when the field is missing or lacks one of the options the caller needs. */
+function requireOptions(field, names, where) {
+    if (!field)
+        throw new Error(`Issue field "${STATUS_FIELD}" not found in ${where}.`);
+    const missing = names.filter((name) => !(name in field.options));
+    if (missing.length > 0)
+        throw new Error(`Status option(s) not found in ${where}: ${missing.join(', ')}.`);
+    return field;
+}
+const SET_STATUS_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
+    }
+  }
+`;
+/** Writes the Status of an issue; the option is resolved by name from the field the caller already read. */
+async function writeStatus(graphql, issueId, field, name) {
+    const optionId = field.options[name];
+    if (!optionId)
+        throw new Error(`Status option "${name}" not found.`);
+    await graphql(SET_STATUS_MUTATION, { issueId, fieldId: field.id, optionId });
+}
+
 // Input validation shared by every action. Inputs reach GraphQL only after passing these checks.
 const NODE_ID_PATTERN = /^[A-Za-z0-9_+/=-]+$/;
 const REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
@@ -36498,8 +36534,8 @@ const isNodeId = (value) => NODE_ID_PATTERN.test(value);
 /** A source repository is optional: empty or "unknown" are accepted, anything else must look like owner/name. */
 const isSourceRepositoryValid = (value) => !value || value === 'unknown' || REPO_PATTERN.test(value);
 
-/** Status of a sub-issue that leaves its parent, resolved live from the project by name. */
-const BACKLOG_STATUS = '📦 Backlog';
+/** Status of a sub-issue that leaves its parent, resolved live from the Status issue field by name. */
+const BACKLOG_STATUS = STATUS.backlog;
 /** GitHub allows 8 levels of sub-issues; the walk stops there whatever the data says. */
 const MAX_DEPTH = 8;
 const VALUES = `
@@ -36558,20 +36594,6 @@ const CHILDREN_QUERY = `
     }
   }
 `;
-const STATUS_FIELD_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        field(name: "Status") {
-          ... on ProjectV2SingleSelectField {
-            id
-            options { id name }
-          }
-        }
-      }
-    }
-  }
-`;
 const SET_PRIO_MUTATION = `
   mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
     setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
@@ -36591,14 +36613,6 @@ const ADD_ITEM_MUTATION = `
     addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
       item { id }
     }
-  }
-`;
-const SET_STATUS_MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) { projectV2Item { id } }
   }
 `;
 const prioOf = (issue) => issue.issueFieldValues?.nodes?.find((v) => v.field?.name === PRIO_FIELD)?.name ?? null;
@@ -36623,6 +36637,7 @@ async function propagatePrio({ graphql, core }, inputs) {
         return;
     }
     const rootRef = `${root.repository.nameWithOwner}#${root.number}`;
+    const statusField = pickStatusField(root.repository.owner?.issueFields);
     const field = root.repository.owner?.issueFields?.nodes?.find((f) => f.name === PRIO_FIELD);
     if (!field?.id) {
         core.setFailed(`Issue field "${PRIO_FIELD}" not found for ${root.repository.nameWithOwner}.`);
@@ -36644,7 +36659,6 @@ async function propagatePrio({ graphql, core }, inputs) {
     const failures = [];
     let writes = 0;
     let capped = false;
-    let statusField = null;
     const claimWrite = (what) => {
         if (writes >= maxWrites) {
             if (!capped)
@@ -36657,17 +36671,6 @@ async function propagatePrio({ graphql, core }, inputs) {
         core.info(`${dryRun ? '[dry-run] Would ' : ''}${what}`);
         return true;
     };
-    async function backlogStatus() {
-        if (statusField)
-            return statusField;
-        const res = await graphql(STATUS_FIELD_QUERY, { projectId });
-        const f = res?.node?.field;
-        const option = f?.options?.find((o) => o.name === BACKLOG_STATUS);
-        if (!f?.id || !option)
-            throw new Error(`Status option "${BACKLOG_STATUS}" not found in project ${projectId}.`);
-        statusField = { id: f.id, optionId: option.id };
-        return statusField;
-    }
     async function walk(parentId, parentRef, parentPrio, depth) {
         if (depth > MAX_DEPTH)
             return;
@@ -36697,10 +36700,12 @@ async function propagatePrio({ graphql, core }, inputs) {
                     if (!claimWrite(`detach ${ref} from ${parentRef} and send it to ${BACKLOG_STATUS} (Prio ${current})`))
                         continue;
                     if (!dryRun) {
-                        const status = await backlogStatus();
+                        // Resolved before anything is written: a missing Status option must not leave a half-done detach.
+                        const status = requireOptions(statusField, [BACKLOG_STATUS], `the organization of ${rootRef}`);
                         await graphql(REMOVE_SUB_ISSUE_MUTATION, { issueId: parentId, subIssueId: child.id });
-                        const added = await graphql(ADD_ITEM_MUTATION, { projectId, contentId: child.id });
-                        await graphql(SET_STATUS_MUTATION, { projectId, itemId: added.addProjectV2ItemById.item.id, fieldId: status.id, optionId: status.optionId });
+                        // The issue becomes a root again: make sure the board shows it (idempotent), then give it its Status.
+                        await graphql(ADD_ITEM_MUTATION, { projectId, contentId: child.id });
+                        await writeStatus(graphql, child.id, status, BACKLOG_STATUS);
                     }
                 }
                 else if (debug) {

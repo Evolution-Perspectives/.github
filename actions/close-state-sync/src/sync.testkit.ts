@@ -1,44 +1,30 @@
-// Shared test helper: runs the close-state-sync action on a fake project item.
-import { fakes } from '../../../lib/testing.ts'
+// Shared test helper: runs the close-state-sync action on the stateful fake issue.
+import { fakes, statusWorld, type StatusWorld, type WorldOptions } from '../../../lib/testing.ts'
 import { closeStateSync, type Inputs } from './sync.ts'
 
-export const PROJECT = 'PVT_kwDOtestproject'
+export const baseInputs: Inputs = { issueNodeId: 'I_issue1', fieldName: 'Statut', sourceRepository: 'org/repo', dryRun: false, debug: false }
 
-interface Opts {
+export interface SyncOpts {
   status: string | null
-  state?: string
+  state?: 'OPEN' | 'CLOSED'
   stateReason?: string | null
-  typename?: string
-  project?: string
-  content?: unknown
+  /** Seconds before the fake clock at which the issue was closed (default: long ago). */
+  closedAgo?: number
+  world?: WorldOptions
 }
 
-function handler({ status, state, stateReason = null, typename = 'ProjectV2Item', project = PROJECT, content }: Opts) {
-  return () => ({
-    node: {
-      __typename: typename,
-      id: 'PVTI_item1',
-      project: { id: project },
-      fieldValueByName: status ? { optionId: 'x', name: status } : null,
-      content: content !== undefined ? content : {
-        __typename: 'Issue',
-        id: 'I_issue1',
-        number: 7,
-        state,
-        stateReason,
-        repository: { nameWithOwner: 'org/repo' }
-      }
-    }
-  })
+/** A world holding an issue with the given Status and state; the clock is fixed so the grace window is exact. */
+export function worldFor({ status, state = 'OPEN', stateReason = null, closedAgo = 3600, world = {} }: SyncOpts): StatusWorld {
+  const w = statusWorld({ ...world, issue: { status, state, stateReason: state === 'CLOSED' ? (stateReason ?? 'COMPLETED') : null, ...world.issue } })
+  if (state === 'CLOSED') w.issue.closedAt = new Date(w.clock.now - closedAgo * 1000).toISOString()
+  return w
 }
 
-const baseInputs: Inputs = { projectId: PROJECT, itemNodeId: 'PVTI_item1', sourceRepository: 'org/repo', dryRun: false, debug: false }
-
-/** Runs the action on a project item with the given Status and issue state. */
-export async function statusSync(opts: Opts, inputs: Partial<Inputs> = {}) {
-  const f = fakes(handler(opts))
-  await closeStateSync(f, { ...baseInputs, ...inputs })
-  const results = f.logs.summary.map((l) => /^Result: (.+)$/.exec(l)?.[1]).filter((r): r is string => Boolean(r))
-  return { mutations: f.mutations, logs: f.logs, results }
+export async function statusSync(opts: SyncOpts, inputs: Partial<Inputs> = {}) {
+  const w = worldFor(opts)
+  await closeStateSync(w, { ...baseInputs, now: w.clock.now, ...inputs })
+  const results = w.logs.summary.map((l) => /^Result: (.+)$/.exec(l)?.[1]).filter((r): r is string => Boolean(r))
+  return { world: w, mutations: w.mutations, writes: w.writes, logs: w.logs, results }
 }
 
+export { fakes }

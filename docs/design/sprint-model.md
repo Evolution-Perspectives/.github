@@ -38,6 +38,8 @@ Structure and IDs of the project are in `docs/project-schema/`.
 
 ## Statuses and issue state
 
+- Status is an organization issue field named `Statut` (GitHub reserves `Status`); its nine options keep the Status names. Moving it fires a workflow event in the issue's repository, which is what makes the close and reopen below instant.
+
 - A closed issue means the team has nothing left to do on it.
 - `📤 Pending Release`: dev done, reviewed, on staging; only the release is left. The issue is **closed** (as completed), so native progress, burn-up and sprint commitment count it. `🏆 Done` means released.
 - `📡 Pending Deploy` is an **open** state.

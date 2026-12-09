@@ -36449,44 +36449,106 @@ async function main(run) {
 // Input validation shared by every action. Inputs reach GraphQL only after passing these checks.
 const NODE_ID_PATTERN = /^[A-Za-z0-9_+/=-]+$/;
 const REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** True for an empty value or the literal strings a caller sends for a missing value. */
+const isMissing = (value) => !value || value === 'null' || value === 'undefined';
 const isNodeId = (value) => NODE_ID_PATTERN.test(value);
 /** A source repository is optional: empty or "unknown" are accepted, anything else must look like owner/name. */
 const isSourceRepositoryValid = (value) => !value || value === 'unknown' || REPO_PATTERN.test(value);
 
-const DONE_STATUS = '🏆 Done';
-const CANCELED_STATUS = '❌ Canceled';
-const PENDING_RELEASE_STATUS = '📤 Pending Release';
-const QUERY = `
-  query($id: ID!) {
-    node(id: $id) {
-      __typename
-      ... on ProjectV2Item {
-        id
-        project {
+/** GitHub reserves the issue field name "Status" (it is taken by the project's built-in field), so the organization issue field is "Statut". */
+const STATUS_FIELD = 'Statut';
+/** The nine options of the Status field. IDs are resolved live from the organization. */
+const STATUS = {
+    pendingRelease: '📤 Pending Release',
+    done: '🏆 Done',
+    canceled: '❌ Canceled'
+};
+/** The close reason a closing Status gives: Done and Pending Release are completed, Canceled is not planned. */
+function closeReasonFor(status) {
+    if (status === STATUS.done || status === STATUS.pendingRelease)
+        return 'COMPLETED';
+    if (status === STATUS.canceled)
+        return 'NOT_PLANNED';
+    return null;
+}
+/** True while an issue closed at `closedAt` is still inside the grace window (a missing or unreadable date is not). */
+function withinGrace(closedAt, now, graceSeconds) {
+    const closed = closedAt ? Date.parse(closedAt) : NaN;
+    return Number.isFinite(closed) && now - closed < graceSeconds * 1000;
+}
+/** The GraphQL selection that lists the organization issue fields (used under an `owner` node). */
+const ISSUE_FIELDS_SELECTION = `
+  ... on Organization {
+    issueFields(first: 50) {
+      nodes {
+        ... on IssueFieldSingleSelect {
           id
-        }
-        fieldValueByName(name: "Status") {
-          ... on ProjectV2ItemFieldSingleSelectValue {
-            optionId
-            name
-          }
-        }
-        content {
-          __typename
-          ... on Issue {
-            id
-            number
-            state
-            stateReason
-            repository {
-              nameWithOwner
-            }
-          }
+          name
+          options { id name }
         }
       }
     }
   }
 `;
+/** The GraphQL selection of the values of an issue's single-select issue fields. */
+const ISSUE_FIELD_VALUES_SELECTION = `
+  issueFieldValues(first: 20) {
+    nodes {
+      ... on IssueFieldSingleSelectValue {
+        name
+        field { ... on IssueFieldSingleSelect { name } }
+      }
+    }
+  }
+`;
+/** The Status of an issue from its issue field values, or null when it has none. */
+const statusOf = (values) => values?.nodes?.find((v) => v.field?.name === STATUS_FIELD)?.name ?? null;
+/** The Status field among the organization issue fields, or null when the organization has none. */
+function pickStatusField(fields) {
+    const field = fields?.nodes?.find((f) => f.name === STATUS_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
+const ISSUE_STATUS_QUERY = `
+  query($id: ID!) {
+    node(id: $id) {
+      __typename
+      ... on Issue {
+        id
+        number
+        state
+        stateReason
+        closedAt
+        repository {
+          nameWithOwner
+          owner {
+            ${ISSUE_FIELDS_SELECTION}
+          }
+        }
+        ${ISSUE_FIELD_VALUES_SELECTION}
+      }
+    }
+  }
+`;
+/** Reads an issue with its state, close date, current Status and the live Status field; null when the node is not an issue. */
+async function readIssueStatus(graphql, issueNodeId) {
+    const node = (await graphql(ISSUE_STATUS_QUERY, { id: issueNodeId }))?.node;
+    if (!node || node.__typename !== 'Issue' || !node.id || !node.repository)
+        return null;
+    return {
+        id: node.id,
+        number: node.number ?? 0,
+        ref: `${node.repository.nameWithOwner}#${node.number}`,
+        state: node.state ?? 'OPEN',
+        stateReason: node.stateReason ?? null,
+        closedAt: node.closedAt ?? null,
+        status: statusOf(node.issueFieldValues),
+        field: pickStatusField(node.repository.owner?.issueFields)
+    };
+}
+
+const DEFAULT_GRACE_SECONDS = 120;
 const CLOSE_MUTATION = `
   mutation($issueId: ID!, $reason: IssueClosedStateReason!) {
     closeIssue(input: { issueId: $issueId, stateReason: $reason }) {
@@ -36502,25 +36564,29 @@ const REOPEN_MUTATION = `
   }
 `;
 async function closeStateSync({ graphql, core }, inputs) {
-    const { projectId, itemNodeId, sourceRepository, dryRun, debug } = inputs;
-    if (!projectId || !itemNodeId || itemNodeId === 'null' || itemNodeId === 'undefined') {
-        core.setFailed('Missing required inputs: project_id and item_node_id are required.');
+    const { issueNodeId, fieldName, sourceRepository, dryRun, debug } = inputs;
+    const graceSeconds = inputs.reopenGraceSeconds ?? DEFAULT_GRACE_SECONDS;
+    const now = inputs.now ?? Date.now();
+    if (isMissing(issueNodeId)) {
+        core.setFailed('Missing required issue_node_id input.');
         return;
     }
-    if (!isNodeId(projectId) || !isNodeId(itemNodeId)) {
-        core.setFailed('Malformed node ID in inputs (project_id or item_node_id does not match expected node ID shape).');
+    if (!isNodeId(issueNodeId)) {
+        core.setFailed('Malformed node ID in inputs (issue_node_id does not match expected node ID shape).');
         return;
     }
     if (!isSourceRepositoryValid(sourceRepository)) {
         core.setFailed(`Malformed source_repository input: "${sourceRepository}".`);
         return;
     }
+    if (!Number.isFinite(graceSeconds) || graceSeconds < 0) {
+        core.setFailed(`Invalid reopen_grace_seconds input: "${graceSeconds}".`);
+        return;
+    }
     const writeSummary = (issueRef, result, statusName, extra = {}) => {
         const summary = core.summary
             .addHeading('Status → issue close/reopen sync')
-            .addRaw(`Item: ${itemNodeId}`)
-            .addEOL()
-            .addRaw(`Issue: ${issueRef ?? 'n/a'}`)
+            .addRaw(`Issue: ${issueRef ?? issueNodeId}`)
             .addEOL()
             .addRaw(`Status: ${statusName ?? '(none)'}`)
             .addEOL()
@@ -36532,89 +36598,87 @@ async function closeStateSync({ graphql, core }, inputs) {
             summary.addRaw(`${key}: ${value}`).addEOL();
         return summary.write();
     };
-    const res = await graphql(QUERY, { id: itemNodeId });
-    const item = res?.node;
-    if (!item || item.__typename !== 'ProjectV2Item') {
-        core.warning(`Node ${itemNodeId} is not a ProjectV2Item (${item?.__typename ?? 'missing'}); skipping.`);
-        await writeSummary(null, 'skipped-not-a-project-item', null);
+    // The event fires for every issue field of the organization; the name only skips the others early.
+    if (fieldName && fieldName !== STATUS_FIELD) {
+        core.info(`Field "${fieldName}" is not ${STATUS_FIELD}: nothing to do.`);
+        await writeSummary(null, 'skipped-other-field', null, { 'Field': fieldName });
         return;
     }
-    if (item.project?.id !== projectId) {
-        core.warning(`Item ${itemNodeId} belongs to project ${item.project?.id}, not target ${projectId}; skipping.`);
-        await writeSummary(null, 'skipped-different-project', null);
+    const issue = await readIssueStatus(graphql, issueNodeId);
+    if (!issue) {
+        core.warning(`Node ${issueNodeId} is not an Issue; skipping.`);
+        await writeSummary(null, 'skipped-not-an-issue', null);
         return;
     }
-    const statusName = item.fieldValueByName?.name ?? null;
-    const content = item.content;
-    if (debug) {
-        core.info(`Item: ${itemNodeId}`);
-        core.info(`Status: ${statusName ?? '(none)'}`);
-        core.info(`Content type: ${content?.__typename ?? 'none'}`);
-    }
-    if (!content || content.__typename !== 'Issue') {
-        core.info(`Item ${itemNodeId} has no linked issue (${content?.__typename ?? 'draft'}); no close/reopen action.`);
-        await writeSummary(null, 'skipped-no-linked-issue', statusName);
-        return;
-    }
-    const issue = content;
-    const issueRef = `${issue.repository.nameWithOwner}#${issue.number}`;
     const isClosed = issue.state === 'CLOSED';
-    // Pending Release means the team's work is finished (reviewed, on staging) and only the
-    // release is left, so the issue is closed as completed. An issue that is already closed,
-    // whatever the reason, is left alone.
-    let targetReason = null;
-    let acceptAnyCloseReason = false;
-    if (statusName === DONE_STATUS) {
-        targetReason = 'COMPLETED';
+    const statusName = issue.status;
+    if (debug) {
+        core.info(`Issue: ${issue.ref} (${issue.state}, reason ${issue.stateReason ?? 'none'}, closed at ${issue.closedAt ?? 'n/a'})`);
+        core.info(`Status: ${statusName ?? '(none)'}`);
     }
-    else if (statusName === CANCELED_STATUS) {
-        targetReason = 'NOT_PLANNED';
+    // An empty Status (cleared, or field_removed) never closes or reopens: the close caller aligns it later.
+    if (!statusName) {
+        core.info(`${issue.ref} has no Status; nothing to do.`);
+        await writeSummary(issue.ref, 'skipped-empty-status', null, { 'Issue state': issue.state });
+        return;
     }
-    else if (statusName === PENDING_RELEASE_STATUS) {
-        targetReason = 'COMPLETED';
-        acceptAnyCloseReason = true;
-    }
+    // Pending Release means the team's work is finished (reviewed, on staging) and only the release is
+    // left, so the issue is closed as completed. An issue already closed, whatever the reason, is left alone.
+    const targetReason = closeReasonFor(statusName);
+    const acceptAnyCloseReason = statusName === STATUS.pendingRelease;
     if (targetReason) {
-        if (isClosed && (acceptAnyCloseReason || issue.stateReason === targetReason)) {
-            core.info(`${issueRef} already closed as ${targetReason}; no write needed.`);
-            await writeSummary(issueRef, 'skipped-already-in-sync', statusName, {
+        // A duplicate is a not planned close with a pointer: it already matches Canceled, and re-closing it would
+        // overwrite the duplicate reason (the close caller sets Canceled for both).
+        const matches = issue.stateReason === targetReason || (targetReason === 'NOT_PLANNED' && issue.stateReason === 'DUPLICATE');
+        if (isClosed && (acceptAnyCloseReason || matches)) {
+            core.info(`${issue.ref} already closed as ${issue.stateReason}; no write needed.`);
+            await writeSummary(issue.ref, 'skipped-already-in-sync', statusName, {
                 'Issue state': issue.state,
                 'Issue close reason': issue.stateReason ?? '(none)'
             });
             return;
         }
         if (dryRun) {
-            core.info(`[dry-run] Would close ${issueRef} with reason ${targetReason}.`);
-            await writeSummary(issueRef, 'dry-run-no-write', statusName, { 'Target close reason': targetReason });
+            core.info(`[dry-run] Would close ${issue.ref} with reason ${targetReason}.`);
+            await writeSummary(issue.ref, 'dry-run-no-write', statusName, { 'Target close reason': targetReason });
             return;
         }
         await graphql(CLOSE_MUTATION, { issueId: issue.id, reason: targetReason });
-        core.info(`Closed ${issueRef} with reason ${targetReason}.`);
-        await writeSummary(issueRef, 'closed', statusName, { 'Close reason': targetReason });
+        core.info(`Closed ${issue.ref} with reason ${targetReason}.`);
+        await writeSummary(issue.ref, 'closed', statusName, { 'Close reason': targetReason });
         return;
     }
-    // Any other Status (including Pending Deploy, which is always open): reopen if currently closed.
+    // Any other Status (Pending Deploy included, it is an open state): reopen if currently closed.
     if (!isClosed) {
-        core.info(`${issueRef} already open; no write needed.`);
-        await writeSummary(issueRef, 'skipped-already-open', statusName, { 'Issue state': issue.state });
+        core.info(`${issue.ref} already open; no write needed.`);
+        await writeSummary(issue.ref, 'skipped-already-open', statusName, { 'Issue state': issue.state });
+        return;
+    }
+    // A just-closed issue still carries its old Status until the close caller aligns it: do not read that as a
+    // request to reopen.
+    if (withinGrace(issue.closedAt, now, graceSeconds)) {
+        core.info(`${issue.ref} was closed less than ${graceSeconds}s ago; not reopened (the close caller aligns the Status).`);
+        await writeSummary(issue.ref, 'skipped-within-grace', statusName, { 'Closed at': issue.closedAt ?? '(unknown)' });
         return;
     }
     if (dryRun) {
-        core.info(`[dry-run] Would reopen ${issueRef}.`);
-        await writeSummary(issueRef, 'dry-run-no-write', statusName, { 'Target action': 'reopen' });
+        core.info(`[dry-run] Would reopen ${issue.ref}.`);
+        await writeSummary(issue.ref, 'dry-run-no-write', statusName, { 'Target action': 'reopen' });
         return;
     }
     await graphql(REOPEN_MUTATION, { issueId: issue.id });
-    core.info(`Reopened ${issueRef}.`);
-    await writeSummary(issueRef, 'reopened', statusName);
+    core.info(`Reopened ${issue.ref}.`);
+    await writeSummary(issue.ref, 'reopened', statusName);
 }
 
 void main(async () => {
+    const grace = input('reopen_grace_seconds');
     await closeStateSync(createDeps(input('token')), {
-        projectId: input('project_id'),
-        itemNodeId: input('item_node_id'),
+        issueNodeId: input('issue_node_id'),
+        fieldName: input('field_name'),
         sourceRepository: input('source_repository'),
         dryRun: input('dry_run') === 'true',
-        debug: input('debug') === 'true'
+        debug: input('debug') === 'true',
+        reopenGraceSeconds: grace === '' ? DEFAULT_GRACE_SECONDS : Number(grace)
     });
 });

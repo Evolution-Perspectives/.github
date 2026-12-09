@@ -36455,84 +36455,146 @@ const isNodeId = (value) => NODE_ID_PATTERN.test(value);
 /** A source repository is optional: empty or "unknown" are accepted, anything else must look like owner/name. */
 const isSourceRepositoryValid = (value) => !value || value === 'unknown' || REPO_PATTERN.test(value);
 
-const DONE_STATUS = '🏆 Done';
-const CANCELED_STATUS = '❌ Canceled';
-const PENDING_RELEASE_STATUS = '📤 Pending Release';
-const IN_REVIEW_STATUS = '🧪 In Review';
-const TARGET_NAME_BY_REASON = {
-    completed: DONE_STATUS,
-    not_planned: CANCELED_STATUS,
-    duplicate: CANCELED_STATUS
+/** GitHub reserves the issue field name "Status" (it is taken by the project's built-in field), so the organization issue field is "Statut". */
+const STATUS_FIELD = 'Statut';
+/** The nine options of the Status field. IDs are resolved live from the organization. */
+const STATUS = {
+    backlog: '📦 Backlog',
+    ready: '💎 Ready',
+    inProgress: '🌱 In Progress',
+    paused: '⏳ Paused',
+    pendingDeploy: '📡 Pending Deploy',
+    inReview: '🧪 In Review',
+    pendingRelease: '📤 Pending Release',
+    done: '🏆 Done',
+    canceled: '❌ Canceled'
 };
-const STATUS_FIELD_QUERY = `
-  query($projectId: ID!) {
-    node(id: $projectId) {
-      ... on ProjectV2 {
-        field(name: "Status") {
-          ... on ProjectV2SingleSelectField {
-            id
-            options {
-              id
-              name
-            }
-          }
+/** The `state_reason` values of an `issues: closed` event, and the Status each one gives (before the In Review rule). */
+const STATUS_BY_CLOSE_REASON = {
+    completed: STATUS.done,
+    not_planned: STATUS.canceled,
+    duplicate: STATUS.canceled
+};
+/**
+ * The Status an issue gets when it is closed with `stateReason` while its Status is `current`.
+ * A completed close does not always mean released: from Pending Release the Status is kept (only the release is
+ * left), from In Review it becomes Pending Release (reviewed, waiting for the release), otherwise Done.
+ */
+function statusAfterClose(stateReason, current) {
+    const target = STATUS_BY_CLOSE_REASON[stateReason.toLowerCase()];
+    if (!target)
+        return { kind: 'unknown-reason' };
+    if (stateReason.toLowerCase() === 'completed') {
+        if (current === STATUS.pendingRelease)
+            return { kind: 'keep', reason: 'pending-release' };
+        if (current === STATUS.inReview)
+            return { kind: 'set', to: STATUS.pendingRelease };
+    }
+    return { kind: 'set', to: target };
+}
+/** The GraphQL selection that lists the organization issue fields (used under an `owner` node). */
+const ISSUE_FIELDS_SELECTION = `
+  ... on Organization {
+    issueFields(first: 50) {
+      nodes {
+        ... on IssueFieldSingleSelect {
+          id
+          name
+          options { id name }
         }
       }
     }
   }
 `;
-const ISSUE_QUERY = `
-  query($id: ID!, $after: String) {
+/** The GraphQL selection of the values of an issue's single-select issue fields. */
+const ISSUE_FIELD_VALUES_SELECTION = `
+  issueFieldValues(first: 20) {
+    nodes {
+      ... on IssueFieldSingleSelectValue {
+        name
+        field { ... on IssueFieldSingleSelect { name } }
+      }
+    }
+  }
+`;
+/** The Status of an issue from its issue field values, or null when it has none. */
+const statusOf = (values) => values?.nodes?.find((v) => v.field?.name === STATUS_FIELD)?.name ?? null;
+/** The Status field among the organization issue fields, or null when the organization has none. */
+function pickStatusField(fields) {
+    const field = fields?.nodes?.find((f) => f.name === STATUS_FIELD);
+    if (!field?.id)
+        return null;
+    return { id: field.id, options: Object.fromEntries((field.options ?? []).map((o) => [o.name, o.id])) };
+}
+/** Throws before any write when the field is missing or lacks one of the options the caller needs. */
+function requireOptions(field, names, where) {
+    if (!field)
+        throw new Error(`Issue field "${STATUS_FIELD}" not found in ${where}.`);
+    const missing = names.filter((name) => !(name in field.options));
+    if (missing.length > 0)
+        throw new Error(`Status option(s) not found in ${where}: ${missing.join(', ')}.`);
+    return field;
+}
+const ISSUE_STATUS_QUERY = `
+  query($id: ID!) {
     node(id: $id) {
       __typename
       ... on Issue {
         id
         number
+        state
+        stateReason
+        closedAt
         repository {
           nameWithOwner
-        }
-        projectItems(first: 100, after: $after) {
-          pageInfo {
-            hasNextPage
-            endCursor
-          }
-          nodes {
-            id
-            project {
-              id
-            }
-            fieldValueByName(name: "Status") {
-              ... on ProjectV2ItemFieldSingleSelectValue {
-                optionId
-                name
-              }
-            }
+          owner {
+            ${ISSUE_FIELDS_SELECTION}
           }
         }
+        ${ISSUE_FIELD_VALUES_SELECTION}
       }
     }
   }
 `;
-const MUTATION = `
-  mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
-    updateProjectV2ItemFieldValue(input: {
-      projectId: $projectId,
-      itemId: $itemId,
-      fieldId: $fieldId,
-      value: { singleSelectOptionId: $optionId }
-    }) {
-      clientMutationId
+/** Reads an issue with its state, close date, current Status and the live Status field; null when the node is not an issue. */
+async function readIssueStatus(graphql, issueNodeId) {
+    const node = (await graphql(ISSUE_STATUS_QUERY, { id: issueNodeId }))?.node;
+    if (!node || node.__typename !== 'Issue' || !node.id || !node.repository)
+        return null;
+    return {
+        id: node.id,
+        number: node.number ?? 0,
+        ref: `${node.repository.nameWithOwner}#${node.number}`,
+        state: node.state ?? 'OPEN',
+        stateReason: node.stateReason ?? null,
+        closedAt: node.closedAt ?? null,
+        status: statusOf(node.issueFieldValues),
+        field: pickStatusField(node.repository.owner?.issueFields)
+    };
+}
+const SET_STATUS_MUTATION = `
+  mutation($issueId: ID!, $fieldId: ID!, $optionId: ID!) {
+    setIssueFieldValue(input: { issueId: $issueId, issueFields: [{ fieldId: $fieldId, singleSelectOptionId: $optionId }] }) {
+      issue { id }
     }
   }
 `;
+/** Writes the Status of an issue; the option is resolved by name from the field the caller already read. */
+async function writeStatus(graphql, issueId, field, name) {
+    const optionId = field.options[name];
+    if (!optionId)
+        throw new Error(`Status option "${name}" not found.`);
+    await graphql(SET_STATUS_MUTATION, { issueId, fieldId: field.id, optionId });
+}
+
 async function closeStatusSync({ graphql, core }, inputs) {
-    const { issueNodeId, sourceRepository, projectId, dryRun, debug } = inputs;
+    const { issueNodeId, sourceRepository, projectId = '', dryRun, debug } = inputs;
     const stateReason = inputs.stateReason.toLowerCase();
     if (isMissing(issueNodeId)) {
         core.setFailed('Missing required issue_node_id input.');
         return;
     }
-    if (!isNodeId(issueNodeId) || !isNodeId(projectId)) {
+    if (!isNodeId(issueNodeId) || (projectId && !isNodeId(projectId))) {
         core.setFailed('Malformed node ID in inputs (issue_node_id or project_id does not match expected node ID shape).');
         return;
     }
@@ -36555,83 +36617,54 @@ async function closeStatusSync({ graphql, core }, inputs) {
             summary.addRaw(`${key}: ${value}`).addEOL();
         return summary.write();
     };
-    const targetName = TARGET_NAME_BY_REASON[stateReason];
-    if (!targetName) {
+    // Cheap check first: an unknown close reason needs no read.
+    if (statusAfterClose(stateReason, null).kind === 'unknown-reason') {
         core.warning(`Unrecognized close reason "${stateReason}" for issue ${issueNodeId}; no Status change applied.`);
         await writeSummary(null, 'skipped-unrecognized-reason');
         return;
     }
-    // Resolve the Status field and its options live, by name: no option IDs are stored here.
-    const statusMeta = await graphql(STATUS_FIELD_QUERY, { projectId });
-    const statusField = statusMeta?.node?.field;
-    const statusFieldId = statusField?.id ?? '';
-    const optionIdByName = new Map((statusField?.options ?? []).map((o) => [o.name, o.id]));
-    const missingStatuses = [DONE_STATUS, CANCELED_STATUS, PENDING_RELEASE_STATUS].filter((n) => !optionIdByName.has(n));
-    if (!statusFieldId || missingStatuses.length > 0) {
-        core.setFailed(`Status field or options not found in project ${projectId}: ${missingStatuses.join(', ') || 'Status field'}.`);
+    // The Status field and its options are resolved live, by name: no ID is stored here.
+    const issue = await readIssueStatus(graphql, issueNodeId);
+    if (!issue) {
+        core.warning(`Node ${issueNodeId} is not an Issue; skipping.`);
+        await writeSummary(null, 'skipped-not-an-issue');
         return;
     }
-    const target = { name: targetName, optionId: optionIdByName.get(targetName) };
-    const pendingReleaseTarget = { name: PENDING_RELEASE_STATUS, optionId: optionIdByName.get(PENDING_RELEASE_STATUS) };
-    let issueRef = '';
-    const projectItems = [];
-    let after = null;
-    for (;;) {
-        const res = await graphql(ISSUE_QUERY, { id: issueNodeId, after });
-        const node = res?.node;
-        if (!node || node.__typename !== 'Issue') {
-            core.warning(`Node ${issueNodeId} is not an Issue (${node?.__typename ?? 'missing'}); skipping.`);
-            await writeSummary(null, 'skipped-not-an-issue');
-            return;
-        }
-        issueRef = `${node.repository?.nameWithOwner}#${node.number}`;
-        projectItems.push(...(node.projectItems?.nodes ?? []));
-        const pageInfo = node.projectItems?.pageInfo;
-        if (!pageInfo?.hasNextPage)
-            break;
-        after = pageInfo.endCursor ?? null;
+    let field;
+    try {
+        field = requireOptions(issue.field, [STATUS.done, STATUS.canceled, STATUS.pendingRelease], `the organization of ${issue.ref}`);
     }
-    const item = projectItems.find((entry) => entry?.project?.id === projectId);
+    catch (error) {
+        core.setFailed(error instanceof Error ? error.message : String(error));
+        return;
+    }
+    const currentName = issue.status ?? '(none)';
+    const outcome = statusAfterClose(stateReason, issue.status);
     if (debug) {
-        core.info(`Issue: ${issueRef}`);
+        core.info(`Issue: ${issue.ref}`);
         core.info(`Close reason: ${stateReason}`);
-        core.info(`Target Status: ${target.name}`);
-        core.info(`Project items found: ${projectItems.length}`);
+        core.info(`Current Status: ${currentName}`);
     }
-    if (!item) {
-        core.info(`Issue ${issueRef} is not tracked on project ${projectId}; nothing to sync.`);
-        await writeSummary(issueRef, 'skipped-not-in-project');
+    if (outcome.kind === 'keep') {
+        core.info(`${issue.ref} is already ${STATUS.pendingRelease}; Status kept.`);
+        await writeSummary(issue.ref, 'skipped-keep-pending-release', { 'Current Status': currentName });
         return;
     }
-    const currentOptionId = item.fieldValueByName?.optionId;
-    const currentName = item.fieldValueByName?.name ?? '(none)';
-    // A completed close does not always mean "released":
-    // - already Pending Release: team work is finished, only the release is left; keep it.
-    // - closed from In Review: reviewed, so it waits for the release (Pending Release).
-    // - otherwise: Done.
-    let effectiveTarget = target;
-    if (stateReason === 'completed') {
-        if (currentName === PENDING_RELEASE_STATUS) {
-            core.info(`${issueRef} is already ${PENDING_RELEASE_STATUS}; Status kept.`);
-            await writeSummary(issueRef, 'skipped-keep-pending-release', { 'Current Status': currentName });
-            return;
-        }
-        if (currentName === IN_REVIEW_STATUS)
-            effectiveTarget = pendingReleaseTarget;
-    }
-    if (currentOptionId === effectiveTarget.optionId) {
-        core.info(`Status already ${effectiveTarget.name} for ${issueRef}; no write needed.`);
-        await writeSummary(issueRef, 'skipped-already-in-sync', { 'Current Status': currentName });
+    if (outcome.kind !== 'set')
+        return;
+    if (issue.status === outcome.to) {
+        core.info(`Status already ${outcome.to} for ${issue.ref}; no write needed.`);
+        await writeSummary(issue.ref, 'skipped-already-in-sync', { 'Current Status': currentName });
         return;
     }
     if (dryRun) {
-        core.info(`[dry-run] Would set Status of ${issueRef} from "${currentName}" to "${effectiveTarget.name}".`);
-        await writeSummary(issueRef, 'dry-run-no-write', { 'Current Status': currentName, 'Target Status': effectiveTarget.name });
+        core.info(`[dry-run] Would set Status of ${issue.ref} from "${currentName}" to "${outcome.to}".`);
+        await writeSummary(issue.ref, 'dry-run-no-write', { 'Current Status': currentName, 'Target Status': outcome.to });
         return;
     }
-    await graphql(MUTATION, { projectId, itemId: item.id, fieldId: statusFieldId, optionId: effectiveTarget.optionId });
-    core.info(`Set Status of ${issueRef} from "${currentName}" to "${effectiveTarget.name}".`);
-    await writeSummary(issueRef, 'updated', { 'Previous Status': currentName, 'New Status': effectiveTarget.name });
+    await writeStatus(graphql, issue.id, field, outcome.to);
+    core.info(`Set Status of ${issue.ref} from "${currentName}" to "${outcome.to}".`);
+    await writeSummary(issue.ref, 'updated', { 'Previous Status': currentName, 'New Status': outcome.to });
 }
 
 void main(async () => {

@@ -56,3 +56,81 @@ export function fakes(onQuery: QueryHandler, onMutation: MutationHandler = () =>
   }) as GraphQL
   return { graphql, core, mutations, logs }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A stateful fake of one issue and the Status issue field, shared by the Status actions' tests. It answers
+// the Status read of lib/status.ts and applies setIssueFieldValue, closeIssue and reopenIssue, so two actions
+// can run against the same issue and the loop between the two directions can be observed.
+import { STATUS_ORDER } from './status.ts'
+
+export interface WorldIssue {
+  id: string
+  number: number
+  state: 'OPEN' | 'CLOSED'
+  stateReason: string | null
+  closedAt: string | null
+  status: string | null
+}
+
+export interface StatusWorld extends Fakes {
+  issue: WorldIssue
+  /** Every write applied to the issue, in order: "status:<name>", "close:<reason>", "reopen". */
+  writes: string[]
+  clock: { now: number }
+}
+
+export interface WorldOptions {
+  issue?: Partial<WorldIssue>
+  /** Option names of the Status field; defaults to the nine options. Use [] for a field without options. */
+  options?: readonly string[]
+  /** False simulates an organization without the Status field. */
+  field?: boolean
+  now?: number
+}
+
+export function statusWorld(opts: WorldOptions = {}): StatusWorld {
+  const issue: WorldIssue = { id: 'I_issue1', number: 7, state: 'OPEN', stateReason: null, closedAt: null, status: null, ...opts.issue }
+  const options = opts.options ?? STATUS_ORDER
+  const clock = { now: opts.now ?? Date.parse('2026-12-10T10:00:00Z') }
+  const writes: string[] = []
+  const optionName = (id: string): string => options[Number(id.replace('opt-', ''))] ?? ''
+  const base = fakes(
+    () => ({
+      node: {
+        __typename: 'Issue',
+        id: issue.id,
+        number: issue.number,
+        state: issue.state,
+        stateReason: issue.stateReason,
+        closedAt: issue.closedAt,
+        repository: {
+          nameWithOwner: 'org/repo',
+          owner: {
+            issueFields: {
+              nodes: opts.field === false ? [] : [{ id: 'IFSS_status', name: 'Statut', options: options.map((name, i) => ({ id: `opt-${i}`, name })) }]
+            }
+          }
+        },
+        issueFieldValues: { nodes: issue.status ? [{ name: issue.status, field: { name: 'Statut' } }] : [] }
+      }
+    }),
+    (query, vars) => {
+      if (/setIssueFieldValue/.test(query)) {
+        issue.status = optionName(String(vars.optionId))
+        writes.push(`status:${issue.status}`)
+      } else if (/closeIssue/.test(query)) {
+        issue.state = 'CLOSED'
+        issue.stateReason = String(vars.reason)
+        issue.closedAt = new Date(clock.now).toISOString()
+        writes.push(`close:${vars.reason}`)
+      } else if (/reopenIssue/.test(query)) {
+        issue.state = 'OPEN'
+        issue.stateReason = null
+        issue.closedAt = null
+        writes.push('reopen')
+      }
+      return {}
+    }
+  )
+  return Object.assign(base, { issue, writes, clock })
+}

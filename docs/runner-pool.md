@@ -37,7 +37,7 @@ Limits on the slice (sum of the four): `CPUQuota=200%`, `CPUWeight=20` (sites ha
 - **One issue, one run at a time, nothing dropped:** every managed caller has the concurrency group `org-issue-<repository>-<issue number>` with `queue: max`, so the events of one issue (opened, then closed) run in order, one issue never uses two runners at once, and the default behavior of replacing a pending run (which would lose an event) does not apply. The group is per repository, so repositories do not block each other.
 - **No stuck job:** every engine job has `timeout-minutes` (5 for the event engines, 30 for the sweep and the deploy), so a hung job frees its runner instead of holding it for hours (a self-hosted job may otherwise run for days).
 - **The sweep does not cause a storm:** it writes with the automation token, so a close it performs fires the managed callers in that repository; a Status or blocking-link change fires nothing. Those runs are redundant but harmless, and the sweep spaces its closes (`close_pause_ms`, 4 s) and is capped by `max_writes` (1000, a runaway guard), which keeps the arrival rate under the pool capacity.
-- **Lost events:** if a run is lost (pool down for more than a day, cancelled), the Friday sweep corrects Status and links.
+- **Lost events:** if a run is lost (pool down for more than a day, cancelled), the Friday sweep corrects Status and links (it closes but never reopens).
 
 ## When the pool is down
 
