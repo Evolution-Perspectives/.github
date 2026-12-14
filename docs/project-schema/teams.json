@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "slug": "issue-editors",
+    "name": "Issue editors",
+    "id": "T_kwDOCIcusc4BQg-T",
+    "description": "Triage access on every repository so members can edit issue fields (Statut, Prio)",
+    "privacy": "VISIBLE",
+    "parent": null,
+    "members": [
+      "CoraliePB",
+      "EnzoLYEP",
+      "fabienneLV",
+      "NicolasCesariEP",
+      "NLV-EP"
+    ]
+  }
+]
